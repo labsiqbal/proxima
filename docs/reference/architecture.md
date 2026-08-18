@@ -161,9 +161,21 @@ against that node's own agent (`profile_id`, else the job's), and creates a fres
 that `claim_run`'s per-session serialization does not stop branches overlapping. It
 queues work through `RunWorker`, which is where `run_worker_concurrency` becomes the
 real ceiling; it never calls a runner itself. On completion, `graph_advancers.py`
-validates and canonicalizes the declared output (JSON Schema for `json`; contained,
-existing workspace paths for `artifact-ref`) before a version/run-id guarded state
-transition. Invalid/blocked/runner-failed nodes pause the job in `review`; valid nodes
+parses the reply's typed result **envelope** (`envelope.py`): the last fenced
+```` ```proxima-envelope ```` block, a JSON object with `outcome`
+(`succeeded`/`failed`/`blocked`/`decision_needed`), `summary`, `files_modified`,
+`outputs`, and `question`. Agent proposes, code disposes — a `succeeded` envelope's
+`outputs` is validated and canonicalized against the declared contract (JSON Schema
+for `json`; contained, existing workspace paths for `artifact-ref`) before a
+version/run-id guarded state transition persists output and envelope together on
+`node_states`; `failed`/`blocked` fail the node with the agent's own stated reason;
+a reply with no envelope wraps implicitly for `text` contracts (old workflows keep
+working) and fails deterministically as `missing_envelope` — a counted contract
+failure — on `json`/`artifact-ref` contracts. An empty runner reply on a `wf_node`
+run becomes a code-written `failed` envelope in `worker.py` rather than a sentinel
+string. Dependents receive the structured upstream hand-off
+(`summary`/`outputs`/`files_modified` from the persisted envelope), falling back to
+the plain `output` for envelope-less rows such as triggers. Failed/runner-failed nodes pause the job in `review`; valid nodes
 dispatch whatever became ready, while review gates and the final node pause for human
 review. Because branches overlap, a paused (`review`) job still accepts results from
 nodes already in flight — rejecting them would drop finished work and strand the node —
@@ -1500,8 +1512,10 @@ Master-thread projection and one corresponding Master-session event. A failed
 owner-approved repo restart remains pending, creates one stable
 `satpam_recovery_failed` Attention row, and projects that failure once. These
 projections do not alter Satpam policy or grant control authority.
-**Decision-hold (T10 #4):** the node prompt defines the `DECISION_NEEDED: <question>`
-output-contract marker. The graph advancer parks such a node in the existing
+**Decision-hold (T10 #4):** a node surfaces a genuine open owner decision with a
+`decision_needed` result envelope (the legacy `DECISION_NEEDED: <question>`
+reply prefix is still recognized as an in-flight fallback but is no longer
+taught in the node prompt). The graph advancer parks such a node in the existing
 `review` state with the question on `node_states.question` while the JOB stays
 `running`: independent DAG branches keep dispatching (the one-parked-node-freezes-
 the-plan rule is relaxed exactly here), dependents hold naturally because their

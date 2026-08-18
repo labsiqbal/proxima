@@ -933,6 +933,32 @@ events for owner mutations; running polling remains only a progress fallback.
 Auto-archive happens after 30 days. Old kanban tasks were migrated to 1-step jobs.
 **Endpoints:** `POST /api/jobs`, `/jobs/{id}/start`, `/jobs/{id}/link-run`, `/approve`, `GET /api/jobs[...]`.
 
+### Typed node result envelopes (graph plans)
+
+**Why:** a node run used to report through prose sentinel prefixes (`BLOCKED:`,
+`DECISION_NEEDED:`, "Agent produced no output") — fragile to parse and easy to
+fake. The code, not the agent's prose, should decide success or failure: agent
+proposes, code disposes.
+**How:** a graph node agent ends its reply with one fenced ```` ```proxima-envelope ````
+block holding JSON — `outcome` (`succeeded` / `failed` / `blocked` /
+`decision_needed`), a ≤2-sentence owner-facing `summary`, `files_modified`, the
+typed `outputs` its output contract declares, and a `question` when it needs an
+owner decision. The graph advancer disposes deterministically: `succeeded`
+validates `outputs` against the node contract and persists output + envelope
+atomically on `node_states`; `failed`/`blocked` fail the node with the agent's
+own stated reason and pause the plan; `decision_needed` takes the existing
+decision-hold path. A reply with no envelope wraps implicitly for `text`
+contracts (old workflows keep working) and fails deterministically as
+`missing_envelope` (a counted contract failure) on `json`/`artifact-ref`
+contracts; the legacy `DECISION_NEEDED:` prefix stays recognized as a narrow
+in-flight fallback but is no longer taught. Dependents receive the structured
+upstream hand-off (`summary`/`outputs`/`files_modified`), falling back to the
+plain `output` for envelope-less rows such as triggers. An empty runner reply on
+a node run becomes a code-written `failed` envelope rather than a sentinel
+string; script-step stdout is parsed for an envelope the same way. The
+UI-facing message stream stays prose — the envelope lives on `node_states` and
+is exposed in the graph job payload.
+
 ### Durable Task delegation and dependency readiness
 
 **Why:** Work, Home quick Task, Master, and future orchestration callers must not
@@ -1163,8 +1189,10 @@ and executes as a **subprocess** - exec array, never a shell string - with the
 Ops Area as cwd and a minimal environment (no server env). I/O contract: args
 (`{{var}}` fills from the workflow input) + one JSON object on stdin
 (`{"job_input": …, "upstream": […]}` - the graph engine's existing typed hand-off);
-stdout is the node output, validated against the node's `output_kind`/`output_schema`
-like any agent node; exit code decides success/failure. Script runs queue through the
+stdout is the node output - parsed for a result envelope first, then validated
+against the node's `output_kind`/`output_schema` like any agent node (stdout
+without an envelope follows the same implicit-text / `missing_envelope` rules);
+exit code decides success/failure. Script runs queue through the
 ordinary runs table (`kind='wf_script_node'`), so they share the dispatch budget, turn
 quota, heartbeats, and crash reaping - but never touch a runner/ACP, and never
 auto-continue.
@@ -1227,9 +1255,10 @@ HEAD and re-runs the plan's repo slice); (c) **pause + escalate** - the chain is
 cancelled and the job parks in review with a plain-language what-happened record.
 Steer→restart→escalate is per stuck episode; a restart that did not help escalates
 rather than thrashing.
-**Decision-hold (T10 #4):** the node prompt defines a structured output-contract
-marker - a reply starting **`DECISION_NEEDED: <question>`** - for a genuine open owner
-decision. The node parks in the existing `review` state with the question on
+**Decision-hold (T10 #4):** a node surfaces a genuine open owner decision with a
+`decision_needed` result envelope (see §Typed node result envelopes; the legacy
+**`DECISION_NEEDED: <question>`** reply prefix is still recognized as an
+in-flight fallback but is no longer taught). The node parks in the existing `review` state with the question on
 `node_states.question`; its dependents hold on their own (their dependency never
 reaches `done`) while **independent DAG branches keep dispatching**; only when they
 drain does the plan park. Answering (`…/answer`, usable while the plan RUNS) stores

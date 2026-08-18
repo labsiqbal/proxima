@@ -137,6 +137,7 @@ def guarded_node_transition(
     inputs: str | None | object = _UNSET,
     output_kind: str | None | object = _UNSET,
     output: str | None | object = _UNSET,
+    envelope: str | None | object = _UNSET,
     checkpoint: str | None | object = _UNSET,
     error: str | None | object = _UNSET,
     mark_started: bool = False,
@@ -174,6 +175,7 @@ def guarded_node_transition(
     set_inputs, inputs_value = optional(inputs)
     set_output_kind, output_kind_value = optional(output_kind)
     set_output, output_value = optional(output)
+    set_envelope, envelope_value = optional(envelope)
     set_checkpoint, checkpoint_value = optional(checkpoint)
     set_error, error_value = optional(error)
     guard_run_id, expected_run_id_value = optional(expected_run_id)
@@ -187,6 +189,7 @@ def guarded_node_transition(
             inputs = CASE WHEN ? THEN ? ELSE inputs END,
             output_kind = CASE WHEN ? THEN ? ELSE output_kind END,
             output = CASE WHEN ? THEN ? ELSE output END,
+            envelope = CASE WHEN ? THEN ? ELSE envelope END,
             checkpoint = CASE WHEN ? THEN ? ELSE checkpoint END,
             error = CASE WHEN ? THEN ? ELSE error END,
             started_at = CASE
@@ -211,6 +214,7 @@ def guarded_node_transition(
             set_inputs, inputs_value,
             set_output_kind, output_kind_value,
             set_output, output_value,
+            set_envelope, envelope_value,
             set_checkpoint, checkpoint_value,
             set_error, error_value,
             mark_started, clear_started,

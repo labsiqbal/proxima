@@ -364,7 +364,7 @@ def test_script_receives_stdin_handoff_and_substituted_args(tmp_path):
         "# Description: echo the hand-off\n"
         "import json, sys\n"
         "data = json.load(sys.stdin)\n"
-        "up = data['upstream'][0]['output'] if data['upstream'] else ''\n"
+        "up = data['upstream'][0]['outputs'] if data['upstream'] else ''\n"
         "print('brief=' + str(data['job_input'].get('brief', '')) +"
         " ' up=' + str(up) + ' arg=' + sys.argv[1])\n",
     )
@@ -432,9 +432,40 @@ def test_stdout_is_validated_against_the_output_contract(tmp_path):
     )
     _execute_next(app)
 
+    # Stdout without a ```proxima-envelope block on a typed contract fails
+    # deterministically: the code, not the script, calls it missing_envelope.
     node = _node(app, job_id, "run")
     assert node["status"] == "failed"
-    assert "invalid JSON output" in node["error"]
+    assert "missing_envelope" in node["error"]
+
+
+def test_stdout_envelope_satisfies_a_typed_contract(tmp_path):
+    app = _app(tmp_path)
+    client = _client(app)
+    folder = _project(client, tmp_path)
+    script = _write_script(
+        folder,
+        "envelope.py",
+        "import json\n"
+        "print('prose for the log')\n"
+        "print('```proxima-envelope')\n"
+        "print(json.dumps({\n"
+        "    'outcome': 'succeeded',\n"
+        "    'summary': 'built the report',\n"
+        "    'outputs': {'title': 'Report'},\n"
+        "}))\n"
+        "print('```')\n",
+    )
+    _seed_trust(app, client, "proj", "envelope.py", script)
+    job_id = _create_and_start(
+        client, _script_graph("envelope.py", output_kind="json"), "proj"
+    )
+    _execute_next(app)
+
+    node = _node(app, job_id, "run")
+    assert node["status"] == "done"
+    assert json.loads(node["output"]) == {"title": "Report"}
+    assert json.loads(node["envelope"])["summary"] == "built the report"
 
 
 def test_script_timeout_fails_loudly_without_continuation(tmp_path):

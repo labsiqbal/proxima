@@ -490,7 +490,7 @@ def test_graph_advancer_validates_output_and_dispatches_next_node(tmp_path):
     assert job_status == "running"
 
 
-def test_invalid_json_output_fails_node_and_pauses_job(tmp_path):
+def test_missing_envelope_on_a_json_contract_fails_node_and_pauses_job(tmp_path):
     app = _app(tmp_path)
     _client(app)
     graph = _single_node_graph(
@@ -505,11 +505,14 @@ def test_invalid_json_output_fails_node_and_pauses_job(tmp_path):
     run_id = app.state.worker.graph_executor.dispatch_ready(job_id)[0]
     run = _finish_run_row(app, run_id)
 
+    # A typed contract without a ```proxima-envelope block fails
+    # deterministically — the code, not the agent, calls it missing_envelope.
     app.state.worker._advance_job(run, "not json")
 
     node = _state(app, job_id, "only")
     assert node["status"] == "failed"
-    assert "invalid JSON" in node["error"]
+    assert "missing_envelope" in node["error"]
+    assert node["contract_failures"] == 1
     job_status = app.state.worker_db.execute(
         "SELECT status FROM jobs WHERE id = ?", (job_id,)
     ).fetchone()["status"]
@@ -614,7 +617,15 @@ def test_prompt_to_artifact_graph_flow_reaches_final_review(tmp_path):
 
     app.state.worker._advance_job(
         deliver_run,
-        '[{"path":"artifacts/report.md","type":"document"}]',
+        "report written\n\n```proxima-envelope\n"
+        + json.dumps(
+            {
+                "outcome": "succeeded",
+                "summary": "Wrote the report",
+                "outputs": [{"path": "artifacts/report.md", "type": "document"}],
+            }
+        )
+        + "\n```",
     )
 
     delivered = _state(app, job_id, "deliver")

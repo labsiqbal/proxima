@@ -8,9 +8,12 @@ script library folder via the per-project layout map, prune C4 -
 never a shell string - with the physical Ops Area as cwd. stdin carries the graph
 engine's typed hand-off (the same
 ``{"job_input": …, "upstream": […]}`` payload an agent node gets in its
-prompt), stdout becomes the node output (validated against the node's output
-contract by the ordinary graph advancer), and the exit code decides
-success/failure.
+prompt), stdout becomes the node output: the graph advancer parses a
+```` ```proxima-envelope ```` block from it first (exit 0 + valid envelope),
+and stdout without an envelope is treated like any envelope-less reply
+(implicit text wrap for kind=text, deterministic missing_envelope failure for
+typed contracts — so old scripts keep working). The exit code decides
+success/failure before any of that.
 
 Trust gate (T6 #5, the captain's hash-binding decision): before anything
 executes, the script's current bytes are hashed and compared to the approved

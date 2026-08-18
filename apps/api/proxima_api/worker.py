@@ -63,6 +63,7 @@ from . import graph as graph_mod
 from . import workflows as wf
 from . import master_focus
 from .graph_advancers import GraphAdvancers  # pyright: ignore[reportMissingImports]
+from .envelope import Envelope, render_envelope
 from .graph_executor import GRAPH_NODE_RUN_KIND, SCRIPT_NODE_RUN_KIND, GraphExecutor  # pyright: ignore[reportMissingImports]
 from .script_runner import ScriptRunner  # pyright: ignore[reportMissingImports]
 from .run_reaper import RunReaper
@@ -2200,6 +2201,16 @@ class RunWorker:
                     answer = f"Agent produced no output (stop reason: {stop_reason})."
                     if detail:
                         answer += f"\n\nAgent error log:\n```\n{detail}\n```"
+                    if str(run.get("kind") or "") == GRAPH_NODE_RUN_KIND:
+                        # Graph nodes speak typed envelopes, not sentinel strings:
+                        # the empty reply becomes a structured failure the graph
+                        # advancer disposes of (fail node, pause the plan).
+                        answer += "\n\n" + render_envelope(
+                            Envelope(
+                                outcome="failed",
+                                summary=f"no output (stop reason: {stop_reason})",
+                            )
+                        )
                 if self._complete_message_review(run, answer, stop_reason):
                     return
                 if self._complete_collaboration_run(run, answer, stop_reason):

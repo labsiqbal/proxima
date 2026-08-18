@@ -72,6 +72,7 @@ def _node_db() -> sqlite3.Connection:
           inputs TEXT,
           output_kind TEXT,
           output TEXT,
+          envelope TEXT,
           checkpoint TEXT,
           error TEXT,
           version INTEGER NOT NULL DEFAULT 0,

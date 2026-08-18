@@ -11,6 +11,12 @@ from jsonschema import validators as jsonschema_validators  # pyright: ignore[re
 
 from . import satpam, state
 from .container_registry import ops_root
+from .envelope import (
+    Envelope,
+    implicit_text_envelope,
+    missing_envelope_failure,
+    parse_envelope,
+)
 from .graph import normalize_graph, parse_output_contract, ready_node_ids
 from .graph_executor import GraphExecutor  # pyright: ignore[reportMissingImports]
 from .task_delegation import completed_landing_status
@@ -21,7 +27,10 @@ AddEvent = Callable[[int, int, int | None, str, dict[str, Any]], None]
 # marker a node agent uses to surface a genuine open owner decision instead of
 # guessing. The node parks in 'review' with the question attached; dependents
 # hold (their dependency never reaches 'done'), independent branches keep
-# dispatching, and the owner's answer re-runs the node.
+# dispatching, and the owner's answer re-runs the node. Since the typed result
+# envelope (envelope.py) this prefix is a narrow legacy fallback only — still
+# recognized so in-flight node runs land safely, but no longer taught in the
+# node prompt.
 DECISION_MARKER = "DECISION_NEEDED:"
 
 
@@ -130,19 +139,35 @@ def validate_node_output(
     node: Mapping[str, Any],
     answer: str,
 ) -> Any:
-    """Parse and validate one runner answer into its canonical typed value."""
+    """Parse and validate one raw reply into its canonical typed value.
+
+    Used where the input is a raw string rather than an envelope (the owner
+    output-correction route). The graph advancer validates envelope outputs
+    through ``validate_typed_output`` instead.
+    """
     stripped = answer.strip()
     if not stripped:
         raise NodeOutputError("node produced empty output")
-    if stripped.upper().startswith("BLOCKED:"):
-        raise NodeOutputError(stripped[:1000])
-    if stripped.startswith("Agent produced no output"):
-        raise NodeOutputError(stripped[:1000])
+    if parse_output_contract(node).kind == "text":
+        return stripped
+    return validate_typed_output(app, job, node, _parse_json_output(stripped))
 
+
+def validate_typed_output(
+    app: Any,
+    job: Mapping[str, Any],
+    node: Mapping[str, Any],
+    value: Any,
+) -> Any:
+    """Validate an already-typed value (an envelope's ``outputs``) against the
+    node's declared output contract."""
     contract = parse_output_contract(node)
     if contract.kind == "text":
-        return stripped
-    value = _parse_json_output(stripped)
+        if not isinstance(value, str):
+            raise NodeOutputError("text output must be a string")
+        if not value.strip():
+            raise NodeOutputError("node produced empty output")
+        return value.strip()
     if contract.kind == "json":
         if contract.schema is not None:
             validator_cls = jsonschema_validators.validator_for(contract.schema)
@@ -156,6 +181,17 @@ def validate_node_output(
                 ) from exc
         return value
     return _validate_artifact_refs(app, job, value)
+
+
+def _envelope_outputs(node: Mapping[str, Any], envelope: Envelope) -> Any:
+    """The value to validate against the contract: the envelope's ``outputs``,
+    with the human summary as the fallback for a text node whose agent only
+    filled in ``summary``."""
+    if parse_output_contract(node).kind == "text":
+        if isinstance(envelope.outputs, str) and envelope.outputs.strip():
+            return envelope.outputs
+        return envelope.summary
+    return envelope.outputs
 
 
 class GraphAdvancers:
@@ -186,8 +222,11 @@ class GraphAdvancers:
         attempt: Mapping[str, Any],
         run: Mapping[str, Any],
         error: str,
+        *,
+        envelope: str | None = None,
     ) -> bool:
         db = self.app.state.worker_db
+        extra: dict[str, Any] = {"envelope": envelope} if envelope is not None else {}
         transitioned = state.guarded_node_transition(
             db,
             _as_int(attempt["node_state_id"]),
@@ -197,6 +236,7 @@ class GraphAdvancers:
             error=error[:1000],
             mark_finished=True,
             expected_run_id=_as_int(run["id"]),
+            **extra,
         )
         if not transitioned:
             return False
@@ -267,13 +307,39 @@ class GraphAdvancers:
                 graph = normalize_graph(attempt["job_graph"] or "")
                 node = _node_by_id(graph, str(attempt["node_id"]))
 
+                # Acceptance is the code's call, not the agent's (typed result
+                # envelope, envelope.py): parse the fenced envelope first.
+                # Without one, the legacy DECISION_NEEDED prefix still parks
+                # (in-flight safety), a kind=text reply wraps implicitly so old
+                # workflows do not break, and a typed (json/artifact-ref)
+                # contract fails deterministically as missing_envelope.
+                envelope = parse_envelope(answer)
+                missing_envelope = False
+                if envelope is None:
+                    legacy_question = parse_decision_question(answer)
+                    if legacy_question is not None:
+                        envelope = Envelope(
+                            outcome="decision_needed",
+                            summary=legacy_question,
+                            question=legacy_question,
+                        )
+                    elif parse_output_contract(node).kind == "text" and answer.strip():
+                        envelope = implicit_text_envelope(answer)
+                    else:
+                        envelope = missing_envelope_failure()
+                        missing_envelope = True
+                envelope_json = json.dumps(envelope.as_dict(), ensure_ascii=False)
+
                 # Decision-hold (slice 12, T10 #4): a genuine open decision parks
                 # THIS node in review with the question - the job stays running
                 # while independent branches can still move, and parks only when
                 # they drain. Dependents hold on their own: this node never
                 # reaches 'done', so they never become ready.
-                question = parse_decision_question(answer)
-                if question is not None:
+                if envelope.outcome == "decision_needed":
+                    question = (
+                        envelope.question
+                        or "The agent flagged an open decision but did not state the question."
+                    )[:1000]
                     parked = state.guarded_node_transition(
                         db,
                         _as_int(attempt["node_state_id"]),
@@ -281,6 +347,7 @@ class GraphAdvancers:
                         ("running",),
                         _as_int(attempt["node_version"]),
                         error=None,
+                        envelope=envelope_json,
                         mark_finished=True,
                         expected_run_id=run_id,
                     )
@@ -317,17 +384,40 @@ class GraphAdvancers:
                         self.executor.dispatch_ready(dispatch_job_id)
                     return True
 
+                if envelope.outcome in ("failed", "blocked") and not missing_envelope:
+                    # The agent's own honest verdict: the node fails with the
+                    # agent's stated reason (a truthful audit trail) and the plan
+                    # pauses. Not a contract failure, so the confused-signal
+                    # counter stays untouched.
+                    error = (envelope.summary or f"agent reported {envelope.outcome}")[:1000]
+                    failed = self._pause_failed_attempt(
+                        attempt, run, error, envelope=envelope_json
+                    )
+                    db.execute("COMMIT")
+                    if failed:
+                        self._emit_update(
+                            run, attempt, "failed", add_event, error=error
+                        )
+                    return failed
+
                 job_context = {
                     "job_id": attempt["job_id"],
                     "project_id": attempt["project_id"],
                 }
                 try:
-                    value = validate_node_output(
-                        self.app, job_context, node, answer
+                    if missing_envelope:
+                        raise NodeOutputError(envelope.summary)
+                    value = validate_typed_output(
+                        self.app,
+                        job_context,
+                        node,
+                        _envelope_outputs(node, envelope),
                     )
                 except NodeOutputError as exc:
                     error = str(exc)
-                    failed = self._pause_failed_attempt(attempt, run, error)
+                    failed = self._pause_failed_attempt(
+                        attempt, run, error, envelope=envelope_json
+                    )
                     contract_failures = 0
                     if failed:
                         # 'Confused' signal (slice 12): count contract failures
@@ -379,6 +469,7 @@ class GraphAdvancers:
                     _as_int(attempt["node_version"]),
                     output_kind=str(node["output_kind"]),
                     output=serialized,
+                    envelope=envelope_json,
                     error=None,
                     mark_finished=True,
                     expected_run_id=run_id,

@@ -1384,6 +1384,11 @@ CREATE TABLE IF NOT EXISTS node_states (
   question TEXT,
   answer TEXT,
   contract_failures INTEGER NOT NULL DEFAULT 0,
+  -- Typed result envelope (envelope.py): the parsed ```proxima-envelope block
+  -- of the node's reply, written atomically with the status flip through
+  -- state.guarded_node_transition. NULL for rows that predate envelopes
+  -- (triggers, in-flight nodes) - readers fall back to `output`.
+  envelope TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(job_id, node_id)

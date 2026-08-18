@@ -30,6 +30,7 @@ from ..graph import (
     repo_target_paths,
 )
 from ..graph_advancers import NodeOutputError, validate_node_output  # pyright: ignore[reportMissingImports]
+from ..envelope import Envelope
 from ..job_checkpoints import create_checkpoint
 from ..schemas import (
     GraphDefinitionUpdateRequest,
@@ -169,6 +170,7 @@ def register(app, deps):
             node = dict(raw)
             node["inputs"] = _decode_json(node.get("inputs"), None)
             node["output"] = _decode_json(node.get("output"), None)
+            node["envelope"] = _decode_json(node.get("envelope"), None)
             node["checkpoint"] = _decode_json(node.get("checkpoint"), None)
             nodes.append(node)
         payload["node_states"] = nodes
@@ -812,6 +814,16 @@ def register(app, deps):
                     _as_int(row["version"]),
                     output_kind=str(node["output_kind"]),
                     output=serialized,
+                    # Keep the envelope coherent with the corrected output so
+                    # downstream nodes read the correction either way.
+                    envelope=json.dumps(
+                        Envelope(
+                            outcome="succeeded",
+                            summary="Owner-corrected output",
+                            outputs=json.loads(serialized),
+                        ).as_dict(),
+                        ensure_ascii=False,
+                    ),
                     error=None,
                     mark_finished=True,
                 )

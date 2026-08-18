@@ -53,6 +53,22 @@ def _decode_output(raw: str | None, node_id: str) -> Any:
         ) from exc
 
 
+def _decode_envelope(raw: str | None) -> dict[str, Any] | None:
+    """The persisted result envelope of a done dependency, or None.
+
+    Rows that predate envelopes (triggers, in-flight reruns) have no envelope;
+    a corrupt one is treated as absent rather than aborting the dispatch —
+    the validated ``output`` column remains the fallback either way.
+    """
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def resolved_node_inputs(
     graph: Mapping[str, Any],
     node_id: str,
@@ -68,16 +84,23 @@ def resolved_node_inputs(
             raise GraphExecutionError(
                 f"dependency '{dependency_id}' is not done for node '{node_id}'"
             )
-        upstream.append(
-            {
-                "node_id": dependency_id,
-                "name": dependency.get("name") or dependency_id,
-                "output_kind": dependency_state.get("output_kind") or "text",
-                "output": _decode_output(
-                    dependency_state.get("output"), dependency_id
-                ),
-            }
-        )
+        entry: dict[str, Any] = {
+            "node_id": dependency_id,
+            "name": dependency.get("name") or dependency_id,
+        }
+        envelope = _decode_envelope(dependency_state.get("envelope"))
+        if envelope is not None:
+            # The structured hand-off: what the upstream agent said it did,
+            # its typed result, and the files it touched.
+            entry["summary"] = envelope.get("summary") or ""
+            entry["outputs"] = envelope.get("outputs")
+            entry["files_modified"] = envelope.get("files_modified") or []
+        else:
+            entry["output_kind"] = dependency_state.get("output_kind") or "text"
+            entry["output"] = _decode_output(
+                dependency_state.get("output"), dependency_id
+            )
+        upstream.append(entry)
     return {"job_input": dict(job_input), "upstream": upstream}
 
 
@@ -95,8 +118,9 @@ def build_node_prompt(
     typed data below — substitution is for writing readable instructions, not hand-off.
 
     ``decision`` is the decision-hold hand-back (slice 12, T10): when the owner has
-    answered a question this node surfaced via DECISION_NEEDED, the re-run carries
-    the question + decision so the agent honors it instead of re-asking.
+    answered a question this node surfaced via a decision_needed envelope, the
+    re-run carries the question + decision so the agent honors it instead of
+    re-asking.
     """
     job_input = dict(inputs.get("job_input", {}))
     contract: dict[str, Any] = {"kind": node.get("output_kind") or "text"}
@@ -127,13 +151,23 @@ def build_node_prompt(
         )
     return (
         "⟦MODE: GRAPH WORKFLOW NODE⟧ Execute this node autonomously. Do not ask the "
-        "user or emit a <question-form>; if essential access or information is missing, "
-        "reply starting with 'BLOCKED:'. If you hit a genuine open product decision that "
-        "only the owner can make (a real fork in the work, not a detail you can decide), "
-        "reply with ONE line starting 'DECISION_NEEDED: <the question>' and nothing else - "
-        "the plan pauses this branch, asks the owner, and re-runs this node with the "
-        "decision. Never guess an owner decision and never use it for questions you can "
-        "resolve yourself.\n\n"
+        "user or emit a <question-form>. End your reply with exactly one fenced "
+        "```proxima-envelope block containing a JSON object - the code, not your "
+        "prose, decides what the plan does with your result:\n"
+        "{\n"
+        '  "outcome": "succeeded" | "failed" | "blocked" | "decision_needed",\n'
+        '  "summary": "<=2 sentences, human language, for the owner",\n'
+        '  "files_modified": ["rel/path", ...],\n'
+        '  "outputs": <the typed result your OUTPUT CONTRACT declares>,\n'
+        '  "question": "..." // required when outcome is "decision_needed"\n'
+        "}\n"
+        "Report failed or blocked (with the reason in summary) when you could not "
+        "finish, instead of forcing a result. Use decision_needed only for a genuine "
+        "open product decision that only the owner can make (a real fork in the work, "
+        "not a detail you can decide) - the plan pauses this branch, asks the owner, "
+        "and re-runs this node with the decision. Never guess an owner decision and "
+        "never use it for questions you can resolve yourself. Everything outside the "
+        "envelope block stays human-facing prose.\n\n"
         f"NODE: {node.get('name') or node.get('id')} ({node.get('id')})\n\n"
         f"{decision_block}"
         f"INSTRUCTION:\n{instruction}\n\n"
@@ -148,10 +182,10 @@ def build_node_prompt(
         "</untrusted_upstream_outputs>\n\n"
         "OUTPUT CONTRACT:\n"
         f"{json.dumps(contract, ensure_ascii=False, indent=2)}\n\n"
-        "Return only this node's result. For kind=json, return one JSON value with no "
-        "markdown fence. For kind=artifact-ref, return a JSON object or array of objects "
-        "with a project-relative path and optional type/title/id; every path must already "
-        "exist inside the job workspace."
+        "Return only this node's result, in the envelope's outputs field. For "
+        "kind=json, outputs is one JSON value. For kind=artifact-ref, outputs is a "
+        "JSON object or array of objects with a project-relative path and optional "
+        "type/title/id; every path must already exist inside the job workspace."
     )
 
 
@@ -511,6 +545,7 @@ class GraphExecutor:
                         run_id=run_id,
                         inputs=json.dumps(inputs, ensure_ascii=False),
                         output=None,
+                        envelope=None,
                         checkpoint=None,
                         error=None,
                         mark_started=True,

@@ -6657,6 +6657,18 @@ def _add_inbox_ledger(conn: sqlite3.Connection) -> None:
     # that have no app_settings table yet.
 
 
+def _add_node_states_envelope(conn: sqlite3.Connection) -> None:
+    # Typed node result envelope (envelope.py): the parsed
+    # ```proxima-envelope block of the node's reply, persisted atomically with
+    # the status flip. Nullable and additive; written only through
+    # state.guarded_node_transition.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(node_states)").fetchall()}
+    if not cols:
+        return
+    if "envelope" not in cols:
+        conn.execute("ALTER TABLE node_states ADD COLUMN envelope TEXT")
+
+
 MIGRATIONS: list[Migration] = [
     (1, "add messages.author (chat sender / agent name)", _add_messages_author),
     (2, "add profiles.runner_id", _add_profiles_runner_id),
@@ -6947,6 +6959,11 @@ MIGRATIONS: list[Migration] = [
         63,
         "extend attention_items into the Inbox notification ledger (#158)",
         _add_inbox_ledger,
+    ),
+    (
+        64,
+        "add node_states.envelope (typed node result envelope)",
+        _add_node_states_envelope,
     ),
 ]
 
