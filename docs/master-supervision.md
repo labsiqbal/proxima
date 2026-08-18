@@ -200,7 +200,7 @@ event history. Successful submission returns the canonical persisted user
 message, replacing the pending row with its durable id before streamed replies are
 ordered. Lifecycle generations and abort controllers ignore late responses, close
 replaced streams, and clear canonical runtime state on token/owner change,
-feature-off, logout, onboarding, or update application. Owner-keyed session storage
+logout, onboarding, or update application. Owner-keyed session storage
 restores only draft, selection, and scroll after refresh; target remains an
 owner-keyed local preference.
 
@@ -221,7 +221,8 @@ target picker; session storage owns refresh-only draft, selection, and scroll st
 
 ## Compatibility
 
-`alpha_supervisor.py` is a deliberate import alias to `MasterSupervisor` for one
-compatibility release. It has no separate loop or state. Migrated Alpha messages
+The former `alpha_supervisor.py` import alias to `MasterSupervisor` was removed
+once the one-release compatibility window passed; `MasterSupervisor` is the only
+supervisor implementation. Migrated Alpha messages
 remain in the same session primary key after that session becomes Master, and new
 projections append chronologically to that thread.

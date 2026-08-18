@@ -464,6 +464,72 @@ describe("Composer slash commands", () => {
 	});
 });
 
+describe("Composer prompt mode recovery", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.getCommandCatalog.mockResolvedValue({ groups: [] });
+		mocks.listReferenceFiles.mockResolvedValue({ files: [], truncated: false });
+		mocks.listArtifacts.mockResolvedValue({ artifacts: [] });
+	});
+
+	it("restores the draft and the prompt mode after a failed send", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn().mockRejectedValue(new Error("runner down"));
+		render(
+			<Composer
+				token="token"
+				slug="master"
+				textareaLabel="Message"
+				mentionItems={[]}
+				onSubmit={onSubmit}
+			/>,
+		);
+		const textarea = screen.getByRole("textbox", { name: "Message" });
+
+		await user.click(screen.getByRole("button", { name: "Debate" }));
+		await user.type(textarea, "Compare two rollout plans");
+		await user.keyboard("{Enter}");
+
+		await waitFor(() =>
+			expect(onSubmit).toHaveBeenCalledWith(
+				"Compare two rollout plans",
+				"debate",
+			),
+		);
+		await waitFor(() => {
+			expect(textarea).toHaveValue("Compare two rollout plans");
+			expect(screen.getByRole("button", { name: "Debate" })).toHaveClass(
+				"active",
+			);
+		});
+	});
+
+	it("keeps the one-shot mode reset after a successful send", async () => {
+		const user = userEvent.setup();
+		const onSubmit = vi.fn().mockResolvedValue(undefined);
+		render(
+			<Composer
+				token="token"
+				slug="master"
+				textareaLabel="Message"
+				mentionItems={[]}
+				onSubmit={onSubmit}
+			/>,
+		);
+		const textarea = screen.getByRole("textbox", { name: "Message" });
+
+		await user.click(screen.getByRole("button", { name: "Brainstorm" }));
+		await user.type(textarea, "Ideas for the launch");
+		await user.keyboard("{Enter}");
+
+		await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+		expect(textarea).toHaveValue("");
+		expect(screen.getByRole("button", { name: "Brainstorm" })).not.toHaveClass(
+			"active",
+		);
+	});
+});
+
 describe("Composer submit CTA grammar", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();

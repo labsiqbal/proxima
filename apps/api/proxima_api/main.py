@@ -588,6 +588,25 @@ def _config_from_env() -> dict[str, Any]:
             "PROXIMA_RUN_WORKER_CONCURRENCY",
             int(DEFAULT_CONFIG["run_worker_concurrency"]),
         ),
+        # Stall/heartbeat/archive/scheduler knobs (S3/C5), mirrored from serve.py.
+        "run_stale_seconds": env_int(
+            "PROXIMA_RUN_STALE_SECONDS",
+            int(DEFAULT_CONFIG["run_stale_seconds"]),
+        ),
+        "run_heartbeat_seconds": env_int(
+            "PROXIMA_RUN_HEARTBEAT_SECONDS",
+            int(DEFAULT_CONFIG["run_heartbeat_seconds"]),
+        ),
+        "job_archive_days": env_int(
+            "PROXIMA_JOB_ARCHIVE_DAYS",
+            int(DEFAULT_CONFIG["job_archive_days"]),
+        ),
+        "start_scheduler": (
+            DEFAULT_CONFIG["start_scheduler"]
+            if os.environ.get("PROXIMA_START_SCHEDULER") is None
+            else os.environ["PROXIMA_START_SCHEDULER"].strip().lower()
+            in ("1", "true", "yes", "on")
+        ),
         "master_max_parallel": env_int(
             "PROXIMA_MASTER_MAX_PARALLEL",
             int(DEFAULT_CONFIG["master_max_parallel"]),
@@ -631,7 +650,9 @@ def _config_from_env() -> dict[str, Any]:
         ),
         # Proxima is single-user by design: one owner and no team management. The
         # network gate remains primary; the owner password/session is defense-in-depth.
-        "single_user_name": os.environ.get("PROXIMA_SINGLE_USER_NAME", "admin"),
+        # Default mirrors serve.py ("owner") - the install docs promise an owner
+        # account (S2b).
+        "single_user_name": os.environ.get("PROXIMA_SINGLE_USER_NAME", "owner"),
         # Point the claude-code runner at the live ~/.claude (full skills/plugins/
         # rules/memory) instead of an isolated seeded profile home.
         "claude_live_home": os.environ.get("PROXIMA_CLAUDE_LIVE_HOME", "").lower()

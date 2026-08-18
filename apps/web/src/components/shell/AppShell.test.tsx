@@ -476,8 +476,9 @@ describe('AppShell tool dock collapse', () => {
     expect(dock()).toHaveAttribute('data-collapsed', 'false')
 
     const toggle = headerToggle()
-    // The pair reads as one: the two edge toggles sit next to each other.
-    expect(toggle.previousElementSibling).toHaveAttribute('aria-label', 'Toggle sidebar')
+    // Each panel control sits on the edge it puts away: the dock toggle is
+    // right-aligned, just past the bar's spacer.
+    expect(toggle.previousElementSibling).toHaveClass('top-bar-spacer')
     expect(toggle).toHaveAttribute('title', 'Collapse tool dock')
     await user.click(toggle)
 

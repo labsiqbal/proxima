@@ -37,7 +37,7 @@ The install script:
 - Writes a config file at `~/.config/proxima/proxima.env`.
 - Installs and enables a systemd **user** service (`proxima.service`) that starts automatically on login/boot and restarts on crash.
 - Installs a daily backup timer (`proxima-backup.timer`) that runs at 03:00.
-- Builds Design Studio (enabled by default); image generation and Workflow Graph remain available.
+- Builds Design Studio; image generation and Workflow Graph remain available.
 
 It refuses non-Linux hosts before any build, config, or service mutation.
 
@@ -63,8 +63,8 @@ systemctl --user restart proxima
 # Stop the service
 systemctl --user stop proxima
 
-# In-app update is unavailable; update with git pull + restart instead
-./scripts/proxima update
+# Update to the latest code and restart
+git pull && ./scripts/proxima restart
 ```
 
 ## 5. Where data lives
@@ -93,8 +93,6 @@ Key variables:
 | `PROXIMA_HERMES_BIN` | _(unset, uses PATH)_ | Explicit path to the `hermes` binary |
 | `PROXIMA_UPDATE_REPO` | `labsiqbal/proxima` | GitHub release source |
 | `PROXIMA_SERVICE_NAME` | `proxima` | Managed service selected by the CLI |
-| `PROXIMA_FEATURE_DESIGN_STUDIO` | `1` | Set to `0` to disable Design Studio |
-| `PROXIMA_FEATURE_MASTER_ORCHESTRATOR` | `1` | Master runtime, UI, and graph routes. Set to `0` to run Proxima as a plain chat/workflow cockpit with no Delegate surface |
 | `PROXIMA_GRAPH_SEMANTIC_EGRESS` | `0` | Reserved graph-policy flag; see [configuration notes](docs/installation.md#configuration) |
 
 ## 6. Phone and other devices (Tailscale)

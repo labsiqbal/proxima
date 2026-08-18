@@ -60,7 +60,6 @@ import {
 } from './lib/designStudioProject'
 const IterateStage = React.lazy(() => import('./screens/IterateStage').then(m => ({ default: m.IterateStage })))
 const DesignStudio = React.lazy(() => import('./screens/DesignStudio').then(m => ({ default: m.DesignStudio })))
-const WikiScreen = React.lazy(() => import('./screens/WikiScreen').then(m => ({ default: m.WikiScreen })))
 const ArtifactsScreen = React.lazy(() => import('./screens/ArtifactsScreen').then(m => ({ default: m.ArtifactsScreen })))
 const InboxScreen = React.lazy(() => import('./screens/InboxScreen').then(m => ({ default: m.InboxScreen })))
 const WorkflowsScreen = React.lazy(() => import('./screens/WorkflowsScreen').then(m => ({ default: m.WorkflowsScreen })))
@@ -69,7 +68,6 @@ const MasterScreen = React.lazy(() => import('./screens/MasterScreen').then(m =>
 const TaskWorkspace = React.lazy(() => import('./screens/TaskWorkspace').then(m => ({ default: m.TaskWorkspace })))
 const GraphScreen = React.lazy(() => import('./screens/GraphScreen').then(m => ({ default: m.GraphScreen })))
 const ProfilesScreen = React.lazy(() => import('./screens/ProfilesScreen').then(m => ({ default: m.ProfilesScreen })))
-const RunnersScreen = React.lazy(() => import('./screens/RunnersScreen').then(m => ({ default: m.RunnersScreen })))
 const SettingsScreen = React.lazy(() => import('./screens/SettingsScreen').then(m => ({ default: m.SettingsScreen })))
 const WorkspaceOnboarding = React.lazy(() => import('./screens/WorkspaceOnboarding').then(m => ({ default: m.WorkspaceOnboarding })))
 type SettingsSectionKey = import('./screens/SettingsScreen').SettingsSectionKey
@@ -435,7 +433,8 @@ export function App() {
     setAliveViews(prev => (prev.has(view) ? prev : new Set(prev).add(view)))
   }, [view])
   // Settings section deep-link (e.g. Projects manage from account menu / home recovery).
-  const [settingsSection, setSettingsSection] = React.useState<SettingsSectionKey>('account')
+  // null = no explicit request; SettingsScreen restores the last-visited section itself (F10).
+  const [settingsSection, setSettingsSection] = React.useState<SettingsSectionKey | null>(null)
   const [opsMigrationSlug, setOpsMigrationSlug] = React.useState<string | null>(
     () => opsMigrationSlugFromHash(window.location.hash),
   )
@@ -663,8 +662,8 @@ export function App() {
       const originView = origin ?? (view === 'workflows' ? 'workflows' : view)
       setNavStack(stack => pushDeep(stack, {
         kind: 'workflow-editor',
-        originView: originView === 'workflows' || originView === 'graph' ? 'workflows' : originView,
-        originLabel: viewOriginLabel(originView === 'workflows' || originView === 'graph' ? 'workflows' : originView),
+        originView: originView === 'workflows' ? 'workflows' : originView,
+        originLabel: viewOriginLabel(originView === 'workflows' ? 'workflows' : originView),
         meta: { jobId },
       }))
       setView('workflows')
@@ -865,7 +864,9 @@ export function App() {
       setView('settings')
       return
     }
-    if (v === 'settings') setSettingsSection('account')
+    // Settings reopens on the last-visited section (F10); only explicit
+    // deep-links (e.g. Project manage above) set a section.
+    if (v === 'settings') setSettingsSection(null)
     // A nav item means that destination's own state. When its keep-alive surface
     // is holding a focused item that the click should not restore, bump that
     // surface's leave signal so it returns to where it was entered from - the plan
@@ -895,7 +896,7 @@ export function App() {
         setView(popped.originView === 'task' ? 'activity' : popped.originView)
       } else if (popped.kind === 'workflow-editor') {
         setGraphBackNonce(n => n + 1)
-        if (popped.originView !== 'workflows' && popped.originView !== 'graph') {
+        if (popped.originView !== 'workflows') {
           setView(popped.originView)
         }
       } else if (popped.kind === 'archive-record') {
@@ -1665,7 +1666,6 @@ export function App() {
         return pane('chat', chatActive, body)
       })()}
       {view === 'inbox' && <React.Suspense fallback={<ViewFallback label="Loading inbox..." />}><InboxScreen token={token} onOpenTarget={openAttentionTarget} /></React.Suspense>}
-      {view === 'wiki' && <React.Suspense fallback={<ViewFallback label="Loading wiki..." />}><WikiScreen token={token} projects={projects} activeProject={activeProject} onActiveProject={setActiveProject} /></React.Suspense>}
       {keep('artifacts') && pane('artifacts', artifactsActive, <React.Suspense fallback={<ViewFallback label="Loading artifacts..." />}><ArtifactsScreen token={token} projects={projects} activeProject={delegateActive ? null : activeProject} globalScope={delegateActive} archiveRecord={archiveRecord} pendingFile={pendingFile} pendingArtifact={pendingArtifact} pendingApp={pendingApp} onPendingConsumed={() => setPendingFile(null)} onPendingArtifactConsumed={() => setPendingArtifact(null)} onPendingAppConsumed={() => setPendingApp(null)} onOpenRecord={openArchiveRecord} onCloseRecord={closeArchiveRecord} onOpenTask={openJobByEngine} onOpenSession={delegateActive ? undefined : openSessionById} designStudioEnabled={!delegateActive} onOpenDesign={delegateActive ? undefined : id => { openDesignById(id, 'artifacts') }} /></React.Suspense>)}
       {keep('workflows') && pane('workflows', workflowsActive, <React.Suspense fallback={<ViewFallback label="Loading workflows..." />}><WorkflowsScreen graphContent={<GraphScreen token={token} projects={projects} activeProject={activeProject} onActiveProject={setActiveProject} profiles={profiles} profileId={activeProfile?.id ?? null} activeProfile={activeProfile} pendingDraft={pendingGraphDraft} onDraftConsumed={() => setPendingGraphDraft(null)} pendingJobId={pendingGraphJob} onPendingConsumed={() => setPendingGraphJob(null)} onStageChange={handleGraphStageChange} backNonce={graphBackNonce} />} /></React.Suspense>)}
       {keep('activity') && pane('activity', activityActive, <React.Suspense fallback={<ViewFallback label="Loading tasks..." />}><ActivityScreen token={token} activeProject={delegateActive ? null : activeProject} projects={projects} globalScope={delegateActive} profiles={profiles} onOpenTask={jobId => openTask(jobId, 'activity')} onOpenPlan={jobId => {
@@ -1686,11 +1686,9 @@ export function App() {
           setNavStack(stack => pushDeep(stack, { kind: 'design-canvas', originView: 'task', originLabel: 'Task' }))
           setView('design')
         }} onOpenFile={openFileInMainWindow} onOpenJob={(id, engine) => openJobByEngine(id, engine, 'task')} onOpenMaster={originMessageId => openMasterConversation(originMessageId)} /></section></React.Suspense>}
-      {view === 'graph' && <React.Suspense fallback={<ViewFallback label="Loading workflow graph..." />}><GraphScreen token={token} projects={projects} activeProject={activeProject} onActiveProject={setActiveProject} profiles={profiles} profileId={activeProfile?.id ?? null} activeProfile={activeProfile} pendingDraft={pendingGraphDraft} onDraftConsumed={() => setPendingGraphDraft(null)} pendingJobId={pendingGraphJob} onPendingConsumed={() => setPendingGraphJob(null)} onStageChange={handleGraphStageChange} /></React.Suspense>}
       {keep('design') && pane('design', designActive, <React.Suspense fallback={<div className="ds-loading muted">Loading Design Studio...</div>}><DesignStudio token={token} project={resolveDesignStudioProject(projects, designProjectSlug, activeProject)} profileId={activeProfile?.id ?? null} openSession={pendingDesign} openDesignId={pendingDesignId} designIsVisit={designIsVisit} onOpened={() => { setPendingDesign(null); setPendingDesignId(null) }} onStageChange={handleDesignStageChange} exitNonce={designExitNonce} /></React.Suspense>)}
       {view === 'profiles' && <React.Suspense fallback={<ViewFallback label="Loading agents..." />}><ProfilesScreen token={token} profiles={profiles} onActiveProfile={setActiveProfile} onRefresh={refreshAll} /></React.Suspense>}
-      {view === 'runners' && <React.Suspense fallback={<ViewFallback label="Loading..." />}><RunnersScreen runners={runners} runnerReadiness={runnerReadiness} token={token} onRefresh={refreshAll} /></React.Suspense>}
-      {view === 'settings' && <React.Suspense fallback={<ViewFallback label="Loading settings..." />}><SettingsScreen token={token} user={user} profiles={profiles} projects={projects} activeProject={activeProject} opsMigrationSlug={opsMigrationSlug} onActiveProject={setActiveProject} onOpenOpsMigration={project => openOpsMigration(project.slug)} onCloseOpsMigration={closeOpsMigration} runners={runners} runnerReadiness={runnerReadiness} onRefresh={refreshAll} onTokenChange={setToken} updateStatus={updates.status} updateChecking={updates.checking} onCheckUpdates={updates.check} onOpenUpdate={updates.openModal} initialSection={settingsSection} /></React.Suspense>}
+      {view === 'settings' && <React.Suspense fallback={<ViewFallback label="Loading settings..." />}><SettingsScreen token={token} user={user} profiles={profiles} projects={projects} activeProject={activeProject} opsMigrationSlug={opsMigrationSlug} onActiveProject={setActiveProject} onOpenOpsMigration={project => openOpsMigration(project.slug)} onCloseOpsMigration={closeOpsMigration} runners={runners} runnerReadiness={runnerReadiness} onRefresh={refreshAll} onTokenChange={setToken} updateStatus={updates.status} updateChecking={updates.checking} onCheckUpdates={updates.check} onOpenUpdate={updates.openModal} onOpenProfiles={() => goView('profiles')} initialSection={settingsSection ?? undefined} /></React.Suspense>}
       {updates.modalOpen && updates.status?.latest && <UpdateModal status={updates.status} onApply={updates.apply} onClose={updates.closeModal} />}
       {updates.applying && <UpdateOverlay applying={updates.applying} onDismiss={updates.dismissApplying} />}
       <DialogHost />

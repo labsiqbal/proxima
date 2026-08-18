@@ -39,6 +39,21 @@ export type MasterConnectionState =
   | 'retrying'
   | 'disconnected'
 
+/**
+ * One owner-facing label per connection state, shared by the Master home
+ * header and the popup so neither surface flattens every problem into
+ * "Reconnecting".
+ */
+export function masterConnectionLabel(state: MasterConnectionState): string {
+  return {
+    'feature-off': 'Master is off',
+    connecting: 'Connecting',
+    connected: 'Live',
+    retrying: 'Reconnecting',
+    disconnected: 'Disconnected',
+  }[state]
+}
+
 export type MasterComposerSelection = { start: number; end: number }
 
 export type MasterFocusState = {

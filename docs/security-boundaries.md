@@ -140,9 +140,9 @@ A2, #129). Persistence migration and identity recovery run unconditionally.
 This does not weaken migration checks or authorize a
 runner.
 
-The temporary `/api/alpha` and `/api/settings/alpha` aliases are authenticated
-projections over the same records. They grant no extra access and disappear after
-the compatibility release.
+The former `/api/alpha` and `/api/settings/alpha` aliases were authenticated
+projections over the same records; they granted no extra access and were removed
+once the one-release compatibility window passed.
 
 Master adds a separate enforceable runner boundary. The centralized runner spec must
 declare `master_chat_only=True`, otherwise both runner selection and message creation

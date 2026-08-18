@@ -331,7 +331,7 @@ connection. Moving between those views preserves the draft, target, Focus, activ
 run, ordered thread, and scroll anchor. Owner-keyed session storage restores the
 draft, selection, and scroll anchor after a browser refresh, while the existing
 owner-keyed target preference remains durable.
-Logout, owner/token transition, onboarding, feature-off, and update application
+Logout, owner/token transition, onboarding, and update application
 abort stale work and close the old stream. Refresh state is keyed by owner and never
 crosses an owner transition.
 
@@ -381,12 +381,12 @@ use status live semantics, failures and owner-attention transitions use alert
 semantics, dismissal is keyboard reachable, and toasts never move focus. Optional
 desktop notifications for background tabs use the same bounded summaries.
 
-The home renders queued, running, review/attention, completed, and failed
+The home renders queued, running, review/attention, completed, failed, and cancelled
 Master-owned Tasks, the needs-you subset, job-scoped checkpoint timeline, and honest
 capacity (`running / configured max`, free slots, queued). Loading, empty,
 disconnected/retrying, error, populated, sending/thinking, and multi-Task states are
-explicit on desktop and mobile. A compact New Task control seeds the one shared
-composer rather than starting a parallel launcher flow. The empty home is sparse by
+explicit on desktop and mobile. A compact **Draft a task delegation** control seeds
+the one shared composer rather than starting a parallel launcher flow. The empty home is sparse by
 default (`CompactTeachingEmpty`: title, one lead, tooltip chips, **How it works**)
 so the Delegate composer stays the primary CTA.
 
@@ -779,20 +779,19 @@ checkpoint restore instead of waiting for running-only polling. Fleet grouping a
 labels consume the same canonical effective status as its run projection.
 
 **Tours:** after setup, the first main-UI visit opens a keyboard-trapped core tour
-with five chapters when Master is enabled and four when it is disabled. Completion
-is reconciled between the feature-off browser marker and Master settings so enabling
-Master does not replay a tour the owner already completed. Settings → Help & Tours
+with five chapters. Completion is recorded both in the browser marker and in
+Master settings, so the tour never replays once completed. Settings → Help & Tours
 can replay it and launch chapters for Workflows, Projects/tools, Artifacts,
-feature-aware Design, Agents, remote/safety, and Settings.
+Design, Agents, remote/safety, and Settings.
 
 **Endpoints:** `GET /api/master/desk`, `POST /api/master/messages`,
 `GET/PUT /api/settings/master`, `GET /api/attention`,
 `POST /api/attention/{id}/act`, job checkpoint list/preview/restore/pin routes, and
 `GET/POST /api/chat/messages/{id}/restore-turn`.
 
-For one compatibility release, deprecated `/api/alpha/desk`,
-`/api/alpha/messages`, and `/api/settings/alpha` aliases read and mutate the
-same Master records. Legacy payload readers accept Alpha ownership keys, while
+The one-release compatibility window has passed: the deprecated
+`/api/alpha/desk`, `/api/alpha/messages`, and `/api/settings/alpha` aliases have
+been removed. Legacy payload readers accept Alpha ownership keys, while
 canonical responses expose only Master naming and
 `origin_master_session_id`. See
 [Master persistence migration](master-persistence-migration.md).
@@ -1045,14 +1044,13 @@ rejection, `rejected_reason`.
 **Graph plans (slice 3):** the same machinery wired per job-in-plan. Legacy graph
 plans retain their node-level repo/Ops placement. A delegated graph Recipe instead
 inherits its Task's one exact Area for every node and rejects a Recipe whose explicit
-repo target disagrees with that Area. With the flag on,
-starting a plan with repo jobs pins their single code-area target to the job row and
+repo target disagrees with that Area.
+Starting a plan with repo jobs pins their single code-area target to the job row and
 cuts the worktree before the plan claims running (multi-area plans refuse to start -
 Phase-1 is one worktree per plan); direct legacy plans run a node in the worktree only
 when that node touches the repo, while delegated Tasks run every node in the selected
 repo worktree or physical Ops Area. The plan's final
-approve is the merge point. Flag off: target tags are inert metadata and plans run
-exactly as before.
+approve is the merge point.
 
 **Tool approvals during job/plan runs:** a non-Master job's hidden-session ACP
 permission request is materialized as a global `permission_job` Attention row with
@@ -1295,7 +1293,11 @@ the Work-sidebar switcher. Management UI is a card grid under **Settings → Pro
 modal - a project holds a name and a slug, which does not earn a detail panel. The shared
 `FolderLinker` component covers link + create-on-disk (mode toggle). Removal
 distinguishes what the API actually does: a linked/created-on-disk folder is unlinked
-and its real files stay; a Proxima-scaffolded project is deleted from disk. On
+and its real files stay; a Proxima-scaffolded project is deleted from disk. If that
+on-disk removal fails, the delete is refused and the project stays in the list — the
+UI never claims "deleted from disk" while files remain. A removal blocked only by
+stale activity-guardian records (their processes proven dead) offers the discard
+action in place, then the delete proceeds. On
 **first run**, right after setting a password, an onboarding step
 (`screens/WorkspaceOnboarding.tsx`, reusing `FolderLinker`) offers link, create-new-folder,
 or skip (starter project under the data dir). The two folder choices are mutually
@@ -1568,6 +1570,11 @@ primitive refuse guarded Project writers. Guardian records bind both the owning 
 process and guardian by PID and process-start identity. Retry reports a matching
 live owner as an active-process conflict and never signals it; only an identity-proven
 orphan can be recovered through its Linux sentinel or exact named Windows Job.
+A guardian record whose owning API process AND sentinel are both identity-proven dead
+is stale: it is listed in the delete/migration refusal payload, and the owner can
+discard it explicitly (`POST /api/projects/{slug}/activity-guardians/discard`, audit
+logged) so a stale record can never deadlock Project deletion forever. Unverifiable
+records still block — proven-dead is the only way out, never "cannot prove either way".
 Activity-guarded ACP processes use per-run cache scopes, so concurrent runs cannot
 recycle each other's process. Exclusive migration acquisition is bounded, and
 migration and complete Project deletion require that exclusive quiescent lease.
@@ -2147,9 +2154,9 @@ not listed. Detection cache backs skill entries; rescan refreshes after installs
 ## 18. New task launcher + search
 
 **Why:** Delegate a one-off task, and see what needs you. The app itself lands on
-**Chat** — the launcher opens from the Tasks screen's `+ New task`. This standalone
-launcher is the feature-off compatibility path; when Master is enabled, `+ New task`
-seeds the shared Master composer on the full-page Master home instead (see the Shell
+**Chat** — the launcher opens from the Tasks screen's `+ New task`. The Master
+desk's own **Draft a task delegation** header control instead seeds the shared Master composer on
+the full-page Master home (see the Shell
 data flow in [architecture.md](reference/architecture.md)).
 **How:** The launcher is deliberately minimal — a greeting, the **Task Composer**
 (project + agent + Guarded/Autonomous policy), and an **attention strip** when
@@ -2243,6 +2250,13 @@ auto-continuation for job runs, and daily DB backup (`proxima-backup` timer with
 `VACUUM INTO`). Setup failures are finalized immediately instead of waiting for the
 reaper. Run completion is status-guarded: cancellation cannot be overwritten by a late
 media result, message-review result, collaboration synthesis, draft, or graph update.
+Cancelling a run also recycles (kills) the cached runner process — a wedged agent
+cannot keep writing after the owner said stop, and the next run never inherits a busy
+process. Cancelling any Task's run marks the Task `cancelled` (not a delayed reaper
+`failed`), settles the delegation ledger so restart recovery will not retry it, and
+gives dependents an explicit "which cancelled" prerequisite reason. Timeout and
+cancellation messages name the actual runner (its `display_name`), never a hardcoded
+vendor.
 
 ### Global web error surface (prune B4)
 
@@ -2368,10 +2382,10 @@ or the HttpOnly `proxima_session` cookie.
 
 + **One workspace, no Ops/Code switch.** The header has a URL-durable **Work / Delegate** mode control. Work keeps the flow-ordered destinations Chat, Tasks, Workflows, Artifacts, Design, **Inbox**, and project-scoped recent chats; its sidebar owns the active-project switcher and the top bar does not. Delegate keeps that same persistent, collapsible sidebar and header language, but replaces Work navigation with global Master, Tasks, Artifacts, and Inbox (ADR-0043, replacing the Files destination of ADR-0040: Artifacts is a destination in both modes - a produced-work gallery with All / Deliverables / History tabs, Work-scoped to the active Container and Delegate-global behind a head filter, artifacts open in the main window - documents in the editor, everything else in the inline viewer, #146). It keeps the global header status cluster (`N tasks running` + Needs-you), since watching delegated work is the point of the mode; opening a Work-only target from there switches back to Work first. It has no project selector, project filter menu, ordinary Chat, Workflows, Design, tools, search, or popup surfaces; the account menu stays - it is the only route to Projects, Agents, Settings, and Log out - and each of those entries switches back to Work before opening; its Tasks and Artifacts views query across projects and their task and record deep links remain in Delegate. Opening a graph plan explicitly returns to Work, and Task workspace Design actions remain unavailable in Delegate. There is no primary-nav **New chat** twin and no primary-nav **Projects** row. **Chrome Back** is always visible in **both** modes (disabled without a deep stack) and returns to the origin surface - Delegate reaches deep surfaces of its own, and its record panel has no in-page Back to fall back on (#151); deep views lock the project switcher. Workflows home and open-plan header do not dump project display names (lock is icon + tooltip only). Chat stays mounted when leaving so draft + in-flight run re-attach; Work Chat reload durability is under Chat above. Work/Chat is the default. Agents and Settings live in the Work profile menu; Wiki lives under Settings → Knowledge. Running work is a text pill (`N tasks running`) hidden when idle. Collapsed, the sidebar becomes a **rail** of equal square tiles whose width is derived from the tile size and gutter (#153): the eyebrow drops, the project switcher becomes an initial tile with the full name on its title and popover, destination labels return as hover tooltips, and the update pill keeps its dot - nothing wraps, and active and inactive tiles share one footprint. Collapse and drag-resize are properties of the sidebar, not of a mode, so **both** navigations carry the same toggle, the same handle, and the same rail (#154). See [UI shell](ui-shell.md#collapsed-left-rail).
 + **Chat** is the front door: brainstorm, then **Slice into plan** promotes the conversation into a runnable plan. Its header carries the session and agent; Work-sidebar project context remains outside the conversation. Its **New chat** action clears the active session (mobile topbar keeps a compact icon; `/new` remains a power-user path); the chat remains lazily created on first send.
-+ **Master** is the gated delegation/monitoring peer to Chat: one hidden system identity, a schema-validated filesystem-isolated product broker, chat-only runner conformance, three honest worker slots, active queue, needs-you subset, job checkpoints, and an opt-in budgeted unattended toggle. The flag defaults on, and unattended starts stay opt-in behind their own toggle; dynamically conforming Codex 0.145.0 or newer is supported, and every other or unavailable adapter fails closed.
++ **Master** is the delegation/monitoring peer to Chat: one hidden system identity, a schema-validated filesystem-isolated product broker, chat-only runner conformance, three honest worker slots, active queue, needs-you subset, job checkpoints, and an opt-in budgeted unattended toggle. Master is always enabled (the feature-flag system was removed in prune A2, #129), and unattended starts stay opt-in behind their own toggle; dynamically conforming Codex 0.145.0 or newer is supported, and every other or unavailable adapter fails closed.
 + **Tasks** is the permanent execution/review index; its `+ New task` button opens the launcher - a single integrated Task Composer with searchable Project/folder context, selected Agent, a combined Add menu for attachments/image/video/design, and Guarded or Autonomous execution policy. It creates a durable ad-hoc job and opens a dedicated hash-addressable task workspace with live progress, review, approval, and deliverables. The linked execution session is not a visible chat conversation.
 + The single **Workflows** destination contains a remembered Drafts / Workflows / Runs library home and the plan Editor (graph canvas). One reusable-workflow table shows workflow Availability separately from the joined schedule summary. Every row retains Edit, manual Run, Schedules, availability pause/resume, and archive actions. The schedule dialog owns timezone, five-field cron, durable input bindings, overlap, per-schedule On/Off, Run now, configure, and delete behavior. The graph is enabled by default; its flag is a recovery switch rather than a hidden experimental mode.
-+ **Right tool rail** (`ToolDock`): Terminal, Files, and Preview open as overlay panels above the current screen, project-scoped when Project context is synchronized; the rail and panels stay suppressed during Task permalink resolution or any Task/Work Project mismatch. Browsing left the rail for a destination in ADR-0040 and came back to it in #145, so no navigation offers a Files destination and a bookmarked `?view=files` URL lands on Artifacts. The rail's gear opens Settings and Escape closes the panel. The panel's tab row is its only close affordance - all three tools alike (#161). The rail collapses from the header with the sidebar toggle's mirrored twin, persisted in `proxima.dockCollapsed` and Work-only; collapsing closes an open panel but keeps latched tools running, and a reveal or run-controls request still opens its tool and brings the rail back (#160). At phone width there is no rail at all: the tools open as a full-screen sheet from the mobile top bar, so the surface behind keeps the whole 390px (#156). Terminal and Files stay mounted after first open (shells survive a closed panel, and the tree keeps its place); Preview unmounts because its dev server is a backend process. Agent outputs live on Artifacts (the gallery plus the Deliverables tab, #139/#144); Design remains a separate canvas destination.
++ **Right tool rail** (`ToolDock`): Terminal, Files, and Preview open as overlay panels above the current screen, project-scoped when Project context is synchronized; the rail and panels stay suppressed during Task permalink resolution or any Task/Work Project mismatch. Browsing left the rail for a destination in ADR-0040 and came back to it in #145, so no navigation offers a Files destination and a bookmarked `?view=files` URL lands on Artifacts. The rail's gear opens Settings and Escape closes the panel. The panel's tab row is its only close affordance - all three tools alike (#161). The rail collapses from the header with the sidebar toggle's mirrored twin on the bar's right edge (each panel control sits on the side it puts away), persisted in `proxima.dockCollapsed` and Work-only; collapsing closes an open panel but keeps latched tools running, and a reveal or run-controls request still opens its tool and brings the rail back (#160). At phone width there is no rail at all: the tools open as a full-screen sheet from the mobile top bar, so the surface behind keeps the whole 390px (#156). Terminal and Files stay mounted after first open (shells survive a closed panel, and the tree keeps its place); Preview unmounts because its dev server is a backend process. Agent outputs live on Artifacts (the gallery plus the Deliverables tab, #139/#144); Design remains a separate canvas destination.
 + **De-jargon rule:** primary surfaces say "agent" and "tools" — never "runner", "MCP", "profile", env-var names, or raw stack traces. That detail lives in Settings → Agents and the docs.
 
 Authentication remains single-owner defense in depth: first run sets a password, later requests require a bearer token or `proxima_session` HttpOnly cookie, login establishes the session, and resume restores it. Each invalid attempt focuses the corrective field and mounts one fresh assertive alert, even when the same values are submitted again. The gate keeps one main landmark, password-manager-compatible hidden owner metadata, and token-based text and focus contrast across every canonical theme.

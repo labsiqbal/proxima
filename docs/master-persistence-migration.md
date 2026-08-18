@@ -89,16 +89,16 @@ Canonical APIs are `/api/master/desk`, `/api/master/messages`, and
 `/api/settings/master`. Canonical responses use Master names and
 `origin_master_session_id`.
 
-For one release, authenticated deprecated aliases remain at `/api/alpha/desk`,
-`/api/alpha/messages`, and `/api/settings/alpha`. The desk alias projects the
-same rows with legacy mode, run, and origin field names. Legacy payload readers
-also accept the former turn-restore acknowledgement and stored desk keys.
+The one-release compatibility window has passed: the deprecated
+`/api/alpha/desk`, `/api/alpha/messages`, and `/api/settings/alpha` aliases, the
+`routes/alpha.py` module shim, and the `alpha_runtime.py` /
+`alpha_supervisor.py` import aliases have all been removed. Legacy payload
+readers still accept the former turn-restore acknowledgement and stored desk
+keys on the canonical routes.
 
-The compatibility aliases do not create an Alpha identity or duplicate rows.
-They are governed by the same authorization checks as the canonical routes. `alpha_supervisor.py` is an import-only alias to the one
-`MasterSupervisor`; it does not host another loop. New Task and Satpam projections
-append to the same migrated session and preserve the ordering and primary keys of
-the Alpha-era messages already there.
+Migration and identity recovery remain in place. New Task and Satpam projections
+append to the same migrated session and preserve the ordering and primary keys
+of the Alpha-era messages already there.
 
 ## Recovery matrix
 
@@ -124,8 +124,3 @@ the Alpha-era messages already there.
 | Schema 40 message and run Focus attribution | preserve existing values and install the migration 41 immutability triggers |
 | Schema 41 Master message scope | preserve recoverable Focus, subject, and explicit-target ids; synchronize projection/event attribution; install the migration 42 immutability triggers |
 | Container deletion after migration 42 | retain historical message Focus, subject, target, and Area ids for stable history projection |
-
-Feature-off startup still migrates and validates persistence, but does not
-instantiate the Master supervisor or projection service, resume committed Master
-delegation start intents, or claim Master and Master-owned Task runs. Enabling the
-flag later resumes the same queued rows and identity.

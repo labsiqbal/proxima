@@ -284,8 +284,6 @@ node (see [`task-delegation.md`](task-delegation.md)), and rejects a Recipe whos
 explicit repo target disagrees with that Area. The final plan approve is the
 merge point, with the same guarded `--no-ff` local merge and park-in-review-on-conflict
 contract as a linear repo job.
-Flag **off** (the escape hatch): targets are inert metadata, no worktree is cut, and
-execution is exactly as before slice 3.
 
 **Reviewing a repo plan's changes (slice 4):** the plan's diff surface lives on the
 Tasks screen — the plan row expands into its job list plus a **Changes** section

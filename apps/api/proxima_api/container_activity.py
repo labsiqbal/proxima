@@ -36,6 +36,12 @@ class ContainerActivityRecovery:
     active: int = 0
     recovered: int = 0
     unresolved: int = 0
+    # Unresolved records whose owner AND sentinel are both proven dead (audit
+    # G1). They still fail closed on their own - a dead sentinel cannot prove
+    # no reparented writer survived - but the owner may explicitly discard
+    # them (see discard_stale_guardian_records) instead of hitting a
+    # permanent delete/migration deadlock.
+    stale_records: tuple[dict[str, Any], ...] = ()
 
 
 def _platform_is_windows() -> bool:
@@ -871,6 +877,26 @@ def _verified_guardian(
     return pid, expected_start
 
 
+def _guardian_record_proven_dead(payload: Mapping[str, Any]) -> bool:
+    """True only when every recorded owner/sentinel identity is proven exited.
+
+    Fail-closed both ways: a live (or merely uninspectable) owner/sentinel,
+    or missing/unparseable identity fields, is never "proven dead". A True
+    result still does not prove no reparented writer survived - it only
+    qualifies the record for the owner's explicit discard action.
+    """
+    if _owner_is_live(payload) is not False:
+        return False
+    try:
+        sentinel_pid = int(payload["sentinel_pid"])
+        sentinel_start = str(payload["sentinel_start"] or "")
+    except (KeyError, TypeError, ValueError):
+        return False
+    if sentinel_pid <= 1 or not sentinel_start:
+        return False
+    return _process_has_identity(sentinel_pid, sentinel_start) is False
+
+
 def _terminate_windows_job(job_name: str) -> bool:
     if os.name != "nt" or not job_name.startswith("Local\\ProximaActivity-"):
         return False
@@ -1431,9 +1457,12 @@ def recover_container_activity_guardians(
         del pid, start, tree
 
     # Authoritative recount: any remaining record without a verified live owner
-    # preserves the explicit active-process / ownership blocker.
+    # preserves the explicit active-process / ownership blocker. Records whose
+    # owner and sentinel are both proven dead are additionally listed as stale
+    # so the owner can discard them explicitly instead of deadlocking (G1).
     active = 0
     unresolved = 0
+    stale: list[dict[str, Any]] = []
     for record in sorted(lock_dir.glob(pattern)):
         try:
             record_prefix = f"{container_id}.activity."
@@ -1460,6 +1489,15 @@ def recover_container_activity_guardians(
             verified = _verified_guardian(payload, guardian)
             if verified is None:
                 unresolved += 1
+                if _guardian_record_proven_dead(payload):
+                    stale.append(
+                        {
+                            "guardian_id": guardian_id,
+                            "record": record.name,
+                            "sentinel_pid": payload.get("sentinel_pid"),
+                            "owner_pid": payload.get("owner_pid"),
+                        }
+                    )
                 continue
             owner_live = _owner_is_live(payload)
             if owner_live is True:
@@ -1479,4 +1517,74 @@ def recover_container_activity_guardians(
         active=active,
         recovered=recovered,
         unresolved=unresolved,
+        stale_records=tuple(stale),
     )
+
+
+def discard_stale_guardian_records(
+    conn: sqlite3.Connection,
+    container: int | sqlite3.Row | Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Unlink guardian records whose owner AND sentinel are proven dead.
+
+    Owner-invoked recovery (audit G1): a leftover record with a dead sentinel
+    still cannot prove no reparented writer survived, so recovery never clears
+    it on its own - but keeping it blocked forever deadlocked project delete
+    and Ops-migration retry. The owner's explicit discard is the way out.
+    Returns the discarded records' metadata so the caller can audit-log each
+    one. Live or merely unverifiable records stay in place, fail closed, and
+    are omitted from the result.
+    """
+    data, _, lock_dir = _lock_key(conn, container)
+    discarded: list[dict[str, Any]] = []
+    if lock_dir is None or not lock_dir.is_dir() or lock_dir.is_symlink():
+        return discarded
+    pattern = f"{int(data['id'])}.activity.*.guardian.json"
+    container_id = int(data["id"])
+    for record in sorted(lock_dir.glob(pattern)):
+        try:
+            record_prefix = f"{container_id}.activity."
+            record_suffix = ".guardian.json"
+            guardian_id = record.name[len(record_prefix) : -len(record_suffix)]
+            if len(guardian_id) != 32 or any(
+                character not in "0123456789abcdef" for character in guardian_id
+            ):
+                continue
+            record_stat = record.lstat()
+            if stat.S_ISLNK(record_stat.st_mode) or not stat.S_ISREG(
+                record_stat.st_mode
+            ):
+                continue
+            payload = json.loads(record.read_text(encoding="utf-8"))
+            if (
+                _platform_is_windows()
+                and payload.get("job_name") != f"Local\\ProximaActivity-{guardian_id}"
+            ):
+                continue
+            if not _guardian_record_proven_dead(payload):
+                continue
+            record.unlink()
+            if os.name == "posix":
+                parent_fd = os.open(record.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
+        except (
+            FileNotFoundError,
+            KeyError,
+            OSError,
+            TypeError,
+            ValueError,
+            json.JSONDecodeError,
+        ):
+            continue
+        discarded.append(
+            {
+                "guardian_id": guardian_id,
+                "record": record.name,
+                "sentinel_pid": payload.get("sentinel_pid"),
+                "owner_pid": payload.get("owner_pid"),
+            }
+        )
+    return discarded

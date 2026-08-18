@@ -2431,11 +2431,43 @@ def register(app, deps):
             db()
             .execute(
                 "SELECT j.* FROM sessions s JOIN jobs j ON j.id = s.job_id "
-                "WHERE s.id = ? AND j.origin_master_session_id IS NOT NULL",
+                "WHERE s.id = ?",
                 (row["session_id"],),
             )
             .fetchone()
         )
+        # Whole-job cancel applies to Master-origin Tasks (any engine, as
+        # before) and to plain linear Tasks (K2: previously left 'running'
+        # until the reaper recorded an honest cancel as 'failed (Job
+        # stalled)'). Non-Master GRAPH jobs are excluded: a node run cancel is
+        # a node-level operation there and must not tear down sibling branches
+        # (locked by test_cancel_of_a_graph_node_run_leaves_sibling_and_job_intact).
+        whole_job = job is not None and (
+            job["origin_master_session_id"] is not None
+            or str(job["engine"] or "linear") == "linear"
+        )
+        # Flip the job BEFORE the run: the orphan-job reaper only fails jobs
+        # that are still 'running' with no active run, so cancelling the job
+        # first closes the race where an honest user-cancel was recorded later
+        # as 'failed (Job stalled)'. The EXISTS guard ties the job flip to this
+        # run still being cancellable, same as the run UPDATE below.
+        job_cancelled = False
+        if whole_job:
+            job_cancelled = (
+                db()
+                .execute(
+                    "UPDATE jobs SET status = 'cancelled', "
+                    "finished_at = CURRENT_TIMESTAMP, "
+                    "blocked_reason = NULL, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND status IN ('queued', 'running') "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM runs WHERE id = ? AND status IN ('queued', 'running')"
+                    ")",
+                    (job["id"], run_id),
+                )
+                .rowcount
+                > 0
+            )
         changed = (
             db()
             .execute(
@@ -2447,7 +2479,6 @@ def register(app, deps):
         )
         queued = []
         job_cancelled_runs = []
-        job_cancelled = False
         collab_cancelled = []
         collab_row = None
         if changed:
@@ -2512,7 +2543,7 @@ def register(app, deps):
                         state.non_terminal(state.COLLABORATION),
                         set_extra="updated_at = CURRENT_TIMESTAMP",
                     )
-            if job is not None:
+            if whole_job:
                 job_cancelled_runs = (
                     db()
                     .execute(
@@ -2524,19 +2555,19 @@ def register(app, deps):
                     )
                     .fetchall()
                 )
-                job_cancelled = (
-                    db()
-                    .execute(
-                        "UPDATE jobs SET status = 'cancelled', "
-                        "finished_at = CURRENT_TIMESTAMP, "
-                        "blocked_reason = NULL, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = ? AND status IN ('queued', 'running')",
+                if job_cancelled:
+                    # The delegation ledger must not keep retrying or showing
+                    # 'started' for a cancelled Task. start_state has no
+                    # 'cancelled' value (CHECK constraint), so record the
+                    # terminal state with an honest reason.
+                    db().execute(
+                        "UPDATE task_delegations SET start_requested = 0, "
+                        "start_state = 'failed', "
+                        "last_start_error = 'Task cancelled by owner', "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE job_id = ? AND start_state != 'failed'",
                         (job["id"],),
                     )
-                    .rowcount
-                    > 0
-                )
-                if job_cancelled:
                     db().execute(
                         "UPDATE runs SET status = 'cancelled', "
                         "finished_at = CURRENT_TIMESTAMP "

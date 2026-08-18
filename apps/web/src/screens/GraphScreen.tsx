@@ -838,8 +838,9 @@ export function GraphScreen({
   }, [pendingDraft, token, activeProject?.slug, profileId, onDraftConsumed])
 
   // Every external Task mutation publishes one durable job.update event to
-  // this Task's session. Running/review polling remains a liveness fallback.
-  useEventStream(token, job?.session_id ?? null, event => {
+  // this Task's session. Queued/running/review polling remains a liveness
+  // fallback — and the only update path at all while the stream is down.
+  const { connected: streamConnected } = useEventStream(token, job?.session_id ?? null, event => {
     if (
       event.type === 'job.update'
       && job
@@ -857,7 +858,7 @@ export function GraphScreen({
     {
       // Home keeps the last job mounted for return trips, but must not keep
       // polling it - those GETs share cancellation with explicit opens.
-      enabled: stage === 'editor' && !!job && ['running', 'review'].includes(job.status),
+      enabled: stage === 'editor' && !!job && ['queued', 'running', 'review'].includes(job.status),
       immediate: false,
     },
   )
@@ -1332,7 +1333,8 @@ export function GraphScreen({
       setNotice(`Execution started from “${template.name}”.`)
     } catch (cause) {
       if (focus) restoreJobFocusIfCurrent(focus.seq, focus.jobId)
-      if (mounted.current) setError(String(cause))
+      // RunModal is the single error surface for modal-initiated runs — it
+      // catches the re-throw, so don't also paint the screen-level error bar.
       throw cause
     } finally {
       releaseOwnedBusy('use-template')
@@ -1410,7 +1412,8 @@ export function GraphScreen({
       setNotice('Execution started.')
     } catch (cause) {
       restoreJobFocusIfCurrent(focus.seq, item.id)
-      if (mounted.current) setError(String(cause))
+      // RunModal is the single error surface for modal-initiated runs — it
+      // catches the re-throw, so don't also paint the screen-level error bar.
       throw cause
     } finally {
       releaseOwnedBusy('start')
@@ -1880,6 +1883,13 @@ export function GraphScreen({
 
     {error && <div className="error-bar">{error}</div>}
     {notice && <div className="graph-notice">{notice}</div>}
+    {job && ['queued', 'running'].includes(job.status)
+      && job.session_id != null
+      && !streamConnected && (
+      <p className="graph-connection-hint" role="status">
+        Live updates are reconnecting — this page keeps checking in the meantime.
+      </p>
+    )}
     {job?.status === 'queued' && <details className="graph-workflow-meta">
       <summary>Workflow metadata <span>optional</span></summary>
       <div className="graph-workflow-meta-fields">

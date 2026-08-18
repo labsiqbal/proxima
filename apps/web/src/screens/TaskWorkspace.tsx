@@ -119,9 +119,10 @@ export function TaskWorkspace({
   }, [job, onResolved])
 
   // Every external Task mutation publishes one durable job.update event to
-  // this Task's session. Running polling remains a liveness fallback for
-  // progress produced by older runners.
-  useEventStream(token, job?.session_id ?? null, event => {
+  // this Task's session. Queued/running polling remains a liveness fallback
+  // for progress produced by older runners — and the only update path at all
+  // while the event stream is down.
+  const { connected: streamConnected } = useEventStream(token, job?.session_id ?? null, event => {
     if (
       event.type === 'job.update'
       && Number(event.payload?.job_id ?? jobId) === jobId
@@ -129,7 +130,10 @@ export function TaskWorkspace({
       void load()
     }
   })
-  usePolling(load, 1500, { enabled: job?.status === 'running', immediate: false })
+  usePolling(load, 1500, {
+    enabled: !!job && ['queued', 'running'].includes(job.status),
+    immediate: false,
+  })
 
   // On first load of a job, focus the node that matters (the active / review step).
   React.useEffect(() => {
@@ -274,6 +278,13 @@ export function TaskWorkspace({
       <div className="task-review-bar" role="status">
         <span>⏳ {job.blocked_reason}</span>
       </div>
+    )}
+    {['queued', 'running'].includes(job.status)
+      && job.session_id != null
+      && !streamConnected && (
+      <p className="task-connection-hint" role="status">
+        Live updates are reconnecting — this page keeps checking in the meantime.
+      </p>
     )}
     {error && <div className="error-bar">{error}</div>}
     <SatpamCard token={token} jobId={job.id} interventions={job.satpam} jobStatus={job.status} onChanged={updated => { setJob(updated); onChanged?.() }} />

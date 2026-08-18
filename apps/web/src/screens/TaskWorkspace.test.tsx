@@ -7,6 +7,7 @@ import { approveJob, getJob, getJobDiff } from "../api/jobs";
 import type { RunEvent } from "../types";
 
 let taskEventHandler: ((event: RunEvent) => void) | null = null;
+let streamConnected = true;
 
 vi.mock("../api/jobs", () => ({
 	getJob: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock("../hooks/useEventStream", () => ({
 		onEvent: (event: RunEvent) => void,
 	) => {
 		taskEventHandler = onEvent;
-		return { connected: true };
+		return { connected: streamConnected };
 	},
 }));
 
@@ -80,6 +81,7 @@ describe("TaskWorkspace", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		taskEventHandler = null;
+		streamConnected = true;
 		vi.mocked(getJob).mockResolvedValue(job as never);
 		vi.mocked(approveJob).mockResolvedValue({
 			...job,
@@ -330,6 +332,36 @@ describe("TaskWorkspace", () => {
 		expect(
 			await screen.findByText(/Waiting for prerequisite Task #7/),
 		).toBeInTheDocument();
+	});
+
+	it("says live updates are reconnecting when a queued task's stream is down", async () => {
+		streamConnected = false;
+		vi.mocked(getJob).mockResolvedValue({
+			...job,
+			status: "queued",
+			steps_state: [{ ...job.steps_state[0], status: "queued" }],
+		} as never);
+
+		render(<TaskWorkspace token="token" jobId={42} onBack={vi.fn()} />);
+
+		expect(
+			await screen.findByText(/Live updates are reconnecting/),
+		).toBeInTheDocument();
+	});
+
+	it("stays quiet about the stream while it is live", async () => {
+		vi.mocked(getJob).mockResolvedValue({
+			...job,
+			status: "queued",
+			steps_state: [{ ...job.steps_state[0], status: "queued" }],
+		} as never);
+
+		render(<TaskWorkspace token="token" jobId={42} onBack={vi.fn()} />);
+
+		expect(await screen.findByText("Audit release")).toBeInTheDocument();
+		expect(
+			screen.queryByText(/Live updates are reconnecting/),
+		).not.toBeInTheDocument();
 	});
 
 	it("repo job at final review: the verdict lives with the changes (slice 4)", async () => {

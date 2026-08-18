@@ -1,5 +1,6 @@
 import React from 'react'
-import { createProject, renameProject, deleteProject } from '../api/projects'
+import { createProject, renameProject, deleteProject, discardStaleGuardians, staleGuardiansOf } from '../api/projects'
+import type { StaleGuardianRecord } from '../api/projects'
 import { ContainerSettingsModal } from '../components/projects/ContainerSettings'
 import { FolderLinker } from '../components/projects/FolderLinker'
 import { OpsMigrationDetail } from '../components/projects/OpsMigrationDetail'
@@ -40,6 +41,14 @@ export function ProjectsScreen({ token, projects, activeProject, opsMigrationSlu
   // The project being re-pinned to its folder's real location (prune C6).
   const [relocating, setRelocating] = React.useState<Project | null>(null)
   const [error, setError] = React.useState('')
+  // A delete blocked only by proven-dead guardian records (audit G1): the 409
+  // lists them, and the owner can discard them and retry from here instead of
+  // moving files under the runtime dir by hand.
+  const [staleDelete, setStaleDelete] = React.useState<{
+    slug: string
+    message: string
+    records: StaleGuardianRecord[]
+  } | null>(null)
   // The slug being acted on, so one card's spinner never freezes the whole grid.
   const [busy, setBusy] = React.useState<string | null>(null)
   const mounted = React.useRef(true)
@@ -96,7 +105,24 @@ export function ProjectsScreen({ token, projects, activeProject, opsMigrationSlu
     })
     if (!confirmed || !mounted.current) return
     await act(project.slug, async () => {
-      await deleteProject(token, project.slug)
+      try {
+        await deleteProject(token, project.slug)
+      } catch (cause) {
+        const records = staleGuardiansOf(cause)
+        if (!records.length) throw cause
+        // Proven-dead process records block the delete; offer the discard.
+        setStaleDelete({ slug: project.slug, message: message(cause), records })
+        return
+      }
+      await onRefresh()
+    })
+  }
+
+  async function discardStaleAndRetry(stale: { slug: string }) {
+    setStaleDelete(null)
+    await act(stale.slug, async () => {
+      await discardStaleGuardians(token, stale.slug)
+      await deleteProject(token, stale.slug)
       await onRefresh()
     })
   }
@@ -139,6 +165,35 @@ export function ProjectsScreen({ token, projects, activeProject, opsMigrationSlu
     </div>
 
     {error && <div className="error-bar">{error}</div>}
+
+    {staleDelete && <div className="error-bar project-stale-bar" role="alert">
+      <div className="project-stale-detail">
+        <p>{staleDelete.message}</p>
+        <p className="muted">
+          {staleDelete.records.length === 1
+            ? 'One stale process record remains; its process is proven dead.'
+            : `${staleDelete.records.length} stale process records remain; their processes are proven dead.`}
+        </p>
+      </div>
+      <div className="project-stale-actions">
+        <button
+          type="button"
+          className="ghost-button"
+          disabled={!!busy}
+          onClick={() => void discardStaleAndRetry(staleDelete)}
+        >
+          Discard stale records &amp; retry delete
+        </button>
+        <button
+          type="button"
+          className="ghost-button"
+          disabled={!!busy}
+          onClick={() => setStaleDelete(null)}
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>}
 
     {filtered.length === 0
       ? <div className="placeholder-view"><div className="assistant-bubble compact">

@@ -20,7 +20,21 @@ const WORK_STATES: {
   { status: 'review', label: 'Review and attention', shortLabel: 'Review' },
   { status: 'done', label: 'Completed', shortLabel: 'Done' },
   { status: 'failed', label: 'Failed', shortLabel: 'Failed' },
+  { status: 'cancelled', label: 'Cancelled', shortLabel: 'Cancelled' },
 ]
+
+/**
+ * Navigate to the global Attention inbox through the URL route: App owns the
+ * view switch and re-syncs from the location on popstate, so a deep panel only
+ * has to push the route — no prop drilled through every layer in between.
+ */
+function openAttentionInbox() {
+  const url = new URL(window.location.href)
+  url.searchParams.set('view', 'inbox')
+  url.hash = ''
+  window.history.pushState(window.history.state, '', url)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+}
 
 function displayStatus(status: string) {
   if (status === 'review') return 'Needs review'
@@ -310,10 +324,13 @@ export function MasterWorkPanel({
                         <small>Open linked Task</small>
                       </button>
                     ) : (
-                      <div>
+                      <button
+                        type="button"
+                        onClick={openAttentionInbox}
+                      >
                         <strong>{item.title}</strong>
-                        <small>Open the global Attention inbox for details.</small>
-                      </div>
+                        <small>Open the Attention inbox for details</small>
+                      </button>
                     )}
                   </li>
                 ))}

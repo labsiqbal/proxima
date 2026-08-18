@@ -34,6 +34,12 @@ describe("isAgentPickerLocked", () => {
 		expect(isAgentPickerLocked(undefined)).toBe(false);
 	});
 
+	it("locks during the optimistic send before the run registers", () => {
+		expect(isAgentPickerLocked(null, true)).toBe(true);
+		expect(isAgentPickerLocked(undefined, true)).toBe(true);
+		expect(isAgentPickerLocked(null, false)).toBe(false);
+	});
+
 	it("exposes a stable lock reason for title and aria", () => {
 		expect(AGENT_PICKER_LOCKED_REASON).toBe(
 			"Agent locked while a run is in progress",

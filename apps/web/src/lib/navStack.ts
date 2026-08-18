@@ -40,7 +40,6 @@ export function viewOriginLabel(view: View): string {
     case 'home':
       return 'New task'
     case 'workflows':
-    case 'graph':
       return 'Workflows'
     case 'artifacts':
       return 'Artifacts'
@@ -53,10 +52,6 @@ export function viewOriginLabel(view: View): string {
       return 'Settings'
     case 'profiles':
       return 'Agents'
-    case 'wiki':
-      return 'Wiki'
-    case 'runners':
-      return 'Runners'
     case 'task':
       return 'Task'
     default:
@@ -68,7 +63,6 @@ export function viewOriginLabel(view: View): string {
 export function isDeepShell(flags: DeepShellFlags): boolean {
   if (flags.view === 'task') return true
   if (flags.view === 'workflows' && flags.graphStage === 'editor') return true
-  if (flags.view === 'graph' && flags.graphStage === 'editor') return true
   // A deliverable record panel is a deep surface inside Artifacts (#139, #144).
   if (flags.view === 'artifacts' && flags.archiveRecord != null) return true
   if (flags.view === 'design' && flags.designCanvasOpen) return true

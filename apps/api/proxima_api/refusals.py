@@ -111,6 +111,15 @@ NEXT_STEPS: dict[str, str] = {
         "Stop this project's running work - runs, previews, and terminals - "
         "then try again."
     ),
+    "purge_stale_guardians": (
+        "Discard the stale process records with the Discard stale records "
+        "action, then try again."
+    ),
+    "project_dir_removal_failed": (
+        "Close whatever holds the folder open (terminals, editors, running "
+        "processes) or remove it yourself, then try again - the project "
+        "record was kept."
+    ),
 }
 
 

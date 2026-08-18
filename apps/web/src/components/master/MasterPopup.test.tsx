@@ -9,7 +9,10 @@ import { MasterToastRegion } from './MasterToastRegion'
 
 const popupTestState = vi.hoisted(() => ({ composerDisabled: false }))
 
-vi.mock('../../master/MasterStateProvider', () => ({ useMasterState: vi.fn() }))
+vi.mock('../../master/MasterStateProvider', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../master/MasterStateProvider')>()),
+  useMasterState: vi.fn(),
+}))
 vi.mock('./MasterConversation', () => ({
   MasterConversation: () => <button type="button">Thread action</button>,
 }))
@@ -26,10 +29,12 @@ function PopupHarness({
   pending = false,
   busy = false,
   targeted = false,
+  connectionState = 'connected',
 }: {
   pending?: boolean
   busy?: boolean
   targeted?: boolean
+  connectionState?: string
 }) {
   popupTestState.composerDisabled = busy
   const [popup, setPopup] = React.useState({
@@ -53,7 +58,7 @@ function PopupHarness({
         pending_container_id: pending ? 21 : null,
       },
     },
-    connection: { state: 'connected' },
+    connection: { state: connectionState },
     unread: { count: 2 },
     popup,
     focus: targeted
@@ -167,6 +172,23 @@ describe('MasterPopup', () => {
       expect(screen.getByRole('button', { name: 'Move popup to bottom left' }))
         .toHaveFocus()
     })
+  })
+
+  it.each([
+    ['connected', 'Live'],
+    ['connecting', 'Connecting'],
+    ['retrying', 'Reconnecting'],
+    ['disconnected', 'Disconnected'],
+  ])('labels the %s stream state honestly as %s', async (connectionState, label) => {
+    const user = userEvent.setup()
+    render(<PopupHarness connectionState={connectionState} />)
+
+    await user.click(screen.getByRole('button', { name: 'Open Master popup' }))
+
+    expect(screen.getByText(label)).toBeInTheDocument()
+    if (connectionState !== 'retrying') {
+      expect(screen.queryByText('Reconnecting')).not.toBeInTheDocument()
+    }
   })
 })
 

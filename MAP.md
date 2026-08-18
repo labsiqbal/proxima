@@ -1,13 +1,13 @@
 # MAP · proxima
 
 ## What
-On-hold self-hosted single-user control plane for delegating work to agent CLIs. FastAPI backend and React PWA coordinate chat, Master delegation, reviewable tasks, workflows, artifacts, projects, and local runtime tools over ACP.
+Self-hosted single-user control plane for delegating work to agent CLIs. FastAPI backend and React PWA coordinate chat, Master delegation, reviewable tasks, workflows, artifacts, projects, and local runtime tools over ACP.
 
 ## Open first
 
 | Need | Open |
 | --- | --- |
-| Hold status, rules, and documentation contract | [AGENTS.md](AGENTS.md) |
+| Project rules and documentation contract | [AGENTS.md](AGENTS.md) |
 | Documentation index | [docs/README.md](docs/README.md) |
 | System structure and main flows | [docs/reference/architecture.md](docs/reference/architecture.md) |
 | Feature behavior and status | [docs/CAPABILITIES.md](docs/CAPABILITIES.md) |
@@ -22,7 +22,7 @@ On-hold self-hosted single-user control plane for delegating work to agent CLIs.
 - `docs/`: maintained architecture/product/security references, generated API/DB docs, evidence, and living roadmap
 - `scripts/`: development, build, install, service, smoke, docs generation, browser validation, backup, and recovery commands
 - `infra/`: systemd and Tailscale examples
-- `templates/`: project/wiki seed content; `bundled-skills/`: shipped masterplan capability
+- `bundled-skills/`: shipped masterplan capability
 
 ## Edges
 - Runner integrations use ACP and bring-your-own CLI login; Proxima ships no models or credentials.

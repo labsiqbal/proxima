@@ -1,4 +1,5 @@
 import React from 'react'
+import { afterExitAnimation } from './exitAnimation'
 import { trapModalTab } from './modalFocus'
 
 // Designed replacements for window.confirm / window.prompt. Imperative API so any
@@ -21,6 +22,7 @@ export function promptDialog(o: { title: string; label?: string; defaultValue?: 
 export function DialogHost() {
   const [req, setReq] = React.useState<Req | null>(null)
   const [val, setVal] = React.useState('')
+  const [closing, setClosing] = React.useState(false)
   const cardRef = React.useRef<HTMLDivElement>(null)
   const cancelRef = React.useRef<HTMLButtonElement>(null)
   const acceptRef = React.useRef<HTMLButtonElement>(null)
@@ -28,6 +30,7 @@ export function DialogHost() {
   React.useEffect(() => {
     listener = r => {
       triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      setClosing(false)
       setReq(r)
       if (r.kind === 'prompt') setVal(r.defaultValue || '')
     }
@@ -44,10 +47,17 @@ export function DialogHost() {
   }, [req])
   if (!req) return null
   const finish = (resolve: () => void) => {
-    setReq(null)
-    requestAnimationFrame(() => {
-      triggerRef.current?.focus()
-      resolve()
+    if (closing) return
+    // Exit before unmount (audit C4): .is-exiting plays modal-out/scrim-out,
+    // then the request settles and focus returns to the trigger.
+    setClosing(true)
+    afterExitAnimation(cardRef.current, () => {
+      setReq(null)
+      setClosing(false)
+      requestAnimationFrame(() => {
+        triggerRef.current?.focus()
+        resolve()
+      })
     })
   }
   const cancel = () => {
@@ -66,8 +76,8 @@ export function DialogHost() {
     }
   }
   const acceptDisabled = req.kind === 'prompt' && !val.trim()
-  return <div className="modal-scrim" onClick={cancel}>
-    <div className="modal-card confirm-card" ref={cardRef} tabIndex={-1} onClick={e => e.stopPropagation()} onKeyDown={e => {
+  return <div className={`modal-scrim${closing ? ' is-exiting' : ''}`} onClick={cancel}>
+    <div className={`modal-card confirm-card${closing ? ' is-exiting' : ''}`} ref={cardRef} tabIndex={-1} onClick={e => e.stopPropagation()} onKeyDown={e => {
       if (e.key === 'Escape') {
         e.preventDefault()
         cancel()

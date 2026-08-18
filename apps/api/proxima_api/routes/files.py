@@ -472,7 +472,13 @@ def register(app, deps):
     def set_permission_settings(
         payload: dict[str, Any], user: dict[str, Any] = Depends(current_user)
     ):
-        on = bool(payload.get("auto_approve"))
+        # Strict bool (S12): bool("false") is True, so a stringly-typed client
+        # would silently turn auto-approve ON. Reject non-booleans instead.
+        on = payload.get("auto_approve")
+        if not isinstance(on, bool):
+            raise HTTPException(
+                status_code=422, detail="auto_approve must be true or false"
+            )
         app_settings.set_setting(db(), "auto_approve_permissions", "1" if on else "0")
         return {"auto_approve": on}
 
@@ -589,13 +595,22 @@ def register(app, deps):
         user: dict[str, Any] = Depends(current_user),
     ):
         """Save the image-gen provider/model/key/baseUrl. An empty apiKey keeps the
-        existing key (so a UI round-trip never erases it)."""
+        existing key (so a UI round-trip never erases it) - except on a provider
+        switch, where the old provider's key is dropped (S8)."""
         payload = payload or {}
         provider_id = payload.get("provider")
+        if provider_id is not None and not isinstance(provider_id, str):
+            raise HTTPException(status_code=422, detail="provider must be a string")
         if provider_id and provider_id not in image_providers.IMAGE_PROVIDER_IDS:
             raise HTTPException(
                 status_code=400, detail=f"unknown provider: {provider_id}"
             )
+        for field in ("apiKey", "model", "baseUrl"):
+            value = payload.get(field)
+            if value is not None and not isinstance(value, str):
+                raise HTTPException(
+                    status_code=422, detail=f"{field} must be a string or null"
+                )
         current = app_settings.get_json(db(), app_settings.IMAGE_GEN_KEY) or {}
         effective_provider = (
             provider_id or current.get("provider") or image_providers.DEFAULT_PROVIDER
@@ -604,7 +619,9 @@ def register(app, deps):
         provider_changed = bool(provider_id and provider_id != current.get("provider"))
         key = payload.get("apiKey")
         if key in (None, ""):
-            key = current.get("apiKey")  # preserve existing key on empty submit
+            # Preserve the existing key on empty submit - but never carry one
+            # provider's credentials over to a different provider (S8).
+            key = None if provider_changed else current.get("apiKey")
         if "model" in payload:
             model = payload.get("model") or None
         else:
@@ -704,13 +721,22 @@ def register(app, deps):
         user: dict[str, Any] = Depends(current_user),
     ):
         """Save the video-gen provider/model/key/baseUrl. An empty apiKey keeps the
-        existing key (so a UI round-trip never erases it)."""
+        existing key (so a UI round-trip never erases it) - except on a provider
+        switch, where the old provider's key is dropped (S8)."""
         payload = payload or {}
         provider_id = payload.get("provider")
+        if provider_id is not None and not isinstance(provider_id, str):
+            raise HTTPException(status_code=422, detail="provider must be a string")
         if provider_id and provider_id not in video_providers.VIDEO_PROVIDER_IDS:
             raise HTTPException(
                 status_code=400, detail=f"unknown provider: {provider_id}"
             )
+        for field in ("apiKey", "model", "baseUrl"):
+            value = payload.get(field)
+            if value is not None and not isinstance(value, str):
+                raise HTTPException(
+                    status_code=422, detail=f"{field} must be a string or null"
+                )
         current = app_settings.get_json(db(), app_settings.VIDEO_GEN_KEY) or {}
         effective_provider = (
             provider_id or current.get("provider") or video_providers.DEFAULT_PROVIDER
@@ -719,7 +745,9 @@ def register(app, deps):
         provider_changed = bool(provider_id and provider_id != current.get("provider"))
         key = payload.get("apiKey")
         if key in (None, ""):
-            key = current.get("apiKey")  # preserve existing key on empty submit
+            # Preserve the existing key on empty submit - but never carry one
+            # provider's credentials over to a different provider (S8).
+            key = None if provider_changed else current.get("apiKey")
         if "model" in payload:
             model = payload.get("model") or None
         else:
@@ -806,10 +834,16 @@ def register(app, deps):
         image_policy = payload.get("imagePolicy") or current["imagePolicy"]
         if image_policy not in {"zero-credit-only", "ask-before-credits"}:
             raise HTTPException(status_code=400, detail="invalid image policy")
+        image_model = payload.get("imageModel")
+        # Strict type (S12): a non-string model used to explode on .strip() (500).
+        if image_model is not None and not isinstance(image_model, str):
+            raise HTTPException(
+                status_code=422, detail="imageModel must be a string or null"
+            )
         cfg = {
             "imagePolicy": image_policy,
             "imageModel": (
-                payload.get("imageModel")
+                image_model
                 or current["imageModel"]
                 or higgsfield.DEFAULT_IMAGE_MODEL
             ).strip(),

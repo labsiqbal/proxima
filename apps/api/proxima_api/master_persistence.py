@@ -74,27 +74,6 @@ def canonicalize_master_payload(value: Any) -> Any:
     return normalized
 
 
-def legacy_alpha_payload(value: Any) -> Any:
-    """Project canonical ownership keys for the one-release Alpha API alias."""
-    if isinstance(value, list):
-        return [legacy_alpha_payload(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    projected: dict[str, Any] = {}
-    for raw_key, raw_value in value.items():
-        key = {
-            ORIGIN_MASTER_COLUMN: "alpha_session_id",
-            "master_dispatched": "alpha_dispatched",
-            "master_run": "alpha_run",
-        }.get(str(raw_key), str(raw_key))
-        projected[key] = legacy_alpha_payload(raw_value)
-    if projected.get("view") == "master":
-        projected["view"] = "alpha"
-    if projected.get("mode") == "master":
-        projected["mode"] = "alpha"
-    return projected
-
-
 def _migrate_identity_rows(conn: sqlite3.Connection) -> None:
     if not {"profiles", "sessions"}.issubset(
         {

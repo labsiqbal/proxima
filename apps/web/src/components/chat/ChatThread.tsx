@@ -13,6 +13,7 @@ import { respondPermission } from "../../api/runs";
 import { previewTurnRestore, restoreTurn } from "../../api/sessions";
 import { designFromImage, isSvgPath, previewUrl } from "../../api/files";
 import { useRawBlobUrl } from "../../hooks/useRawBlobUrl";
+import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import { ApiError } from "../../api/client";
 import { IconArrowDown } from "../shell/icons";
 import { MessageReviewSidecar } from "./MessageReviewSidecar";
@@ -94,37 +95,75 @@ function TurnRestoreButton({ token, message }: { token?: string; message: ChatMe
 // advance a displayed cursor toward it every frame — eased so bursts flow out
 // smoothly instead of snapping in. Decouples display cadence from arrival.
 function useSmoothReveal(target: string, active: boolean): string {
+	const reduced = usePrefersReducedMotion();
 	const [shown, setShown] = React.useState(0);
 	const targetRef = React.useRef(target);
 	targetRef.current = target;
+	// Hold the last non-empty target: completion (active=false) clears `target`
+	// as the saved message takes over, but the reveal should drain to completion
+	// instead of snapping the full text in mid-reveal.
+	const heldRef = React.useRef(target);
+	if (target) heldRef.current = target;
+	// Mutable cursor mirror so the rAF loop can decide continuation synchronously
+	// (setState updaters run too late for that).
+	const shownRef = React.useRef(0);
+	const wasActiveRef = React.useRef(active);
 	React.useEffect(() => {
-		if (!active) {
+		// A new stream starting (possibly mid-drain from the last one) reveals
+		// from scratch.
+		if (active && !wasActiveRef.current) {
+			shownRef.current = 0;
+			setShown(0);
+		}
+		wasActiveRef.current = active;
+		if (reduced) {
+			shownRef.current = 0;
+			setShown(0);
+			return;
+		}
+		if (!active && heldRef.current.length === 0) {
+			shownRef.current = 0;
 			setShown(0);
 			return;
 		}
 		let raf = 0;
 		const tick = () => {
-			setShown((prev) => {
-				const t = targetRef.current.length;
-				if (prev >= t) return prev;
-				// Steady cadence: cap chars/frame so big bursts drain smoothly instead of
-				// dumping then stalling. ~6/frame ≈ 360 chars/s; the gentle /12 catch-up
-				// keeps backlog flowing. Run completion (active=false) snaps to full.
-				const remaining = t - prev;
-				return (
+			const goal = active ? targetRef.current : heldRef.current;
+			const prev = shownRef.current;
+			if (prev >= goal.length) {
+				// Inactive and fully drained: reset for the next stream and stop the
+				// loop — the saved message has taken over. While active, keep idling
+				// (the next delta can arrive any frame).
+				if (!active) {
+					if (prev !== 0) {
+						shownRef.current = 0;
+						setShown(0);
+					}
+					return;
+				}
+			} else {
+				// Steady cadence: cap chars/frame so big bursts drain smoothly instead
+				// of dumping then stalling. ~6/frame ≈ 360 chars/s; the gentle /12
+				// catch-up keeps backlog flowing.
+				const remaining = goal.length - prev;
+				const next =
 					prev +
 					Math.min(
 						remaining,
 						Math.max(2, Math.min(6, Math.ceil(remaining / 12))),
-					)
-				);
-			});
+					);
+				shownRef.current = next;
+				setShown(next);
+			}
 			raf = requestAnimationFrame(tick);
 		};
 		raf = requestAnimationFrame(tick);
 		return () => cancelAnimationFrame(raf);
-	}, [active]);
-	return active ? target.slice(0, shown) : target;
+	}, [active, reduced]);
+	if (reduced) return target;
+	if (active) return target.slice(0, shown);
+	// Draining after completion; once drained (cursor reset), hand off.
+	return shown > 0 ? heldRef.current.slice(0, shown) : target;
 }
 
 // True when `text` hasn't changed for `ms` while active — i.e. the stream has
@@ -194,11 +233,13 @@ const ThinkingIndicator = React.memo(function ThinkingIndicator({
 	agentLabel: string;
 	showLabel: boolean;
 }) {
+	const reduced = usePrefersReducedMotion();
 	const [i, setI] = React.useState(0);
 	React.useEffect(() => {
+		if (reduced) return;
 		const id = setInterval(() => setI((x) => x + 1), 2400);
 		return () => clearInterval(id);
-	}, []);
+	}, [reduced]);
 	return (
 		<div className="chat-line pending">
 			{showLabel && <strong>{agentLabel}</strong>}
@@ -215,11 +256,13 @@ const CardThinking = React.memo(function CardThinking({
 }: {
 	seed?: number;
 }) {
+	const reduced = usePrefersReducedMotion();
 	const [i, setI] = React.useState(0);
 	React.useEffect(() => {
+		if (reduced) return;
 		const id = setInterval(() => setI((x) => x + 1), 2400);
 		return () => clearInterval(id);
-	}, []);
+	}, [reduced]);
 	return (
 		<span className="shimmer">
 			{THINK_WORDS[(seed + i) % THINK_WORDS.length]}…
@@ -292,7 +335,9 @@ function ApprovalCard({
 	token?: string;
 }) {
 	const [chosen, setChosen] = React.useState<string | null>(null);
-	const [busy, setBusy] = React.useState(false);
+	// The optionId currently being sent — only that button shows the busy label,
+	// so the card's content doesn't reflow and the user keeps their place.
+	const [busyId, setBusyId] = React.useState<string | null>(null);
 	const [error, setError] = React.useState("");
 	const mountedRef = React.useRef(true);
 	const actionSeq = React.useRef(0);
@@ -306,13 +351,13 @@ function ApprovalCard({
 	React.useEffect(() => {
 		actionSeq.current += 1;
 		setChosen(null);
-		setBusy(false);
+		setBusyId(null);
 		setError("");
 	}, [runId, requestId]);
 	const pick = async (o: ApprovalOption) => {
-		if (busy || chosen || !token) return;
+		if (busyId || chosen || !token) return;
 		const seq = ++actionSeq.current;
-		setBusy(true);
+		setBusyId(o.optionId);
 		setError("");
 		try {
 			await respondPermission(token, runId, requestId, o.optionId);
@@ -327,7 +372,7 @@ function ApprovalCard({
 							? e.message
 							: String(e),
 				);
-				setBusy(false);
+				setBusyId(null);
 			}
 		}
 	};
@@ -357,10 +402,10 @@ function ApprovalCard({
 							key={o.optionId}
 							type="button"
 							className={`approval-btn ${variant(o.kind)}`}
-							disabled={busy || !token}
+							disabled={busyId != null || !token}
 							onClick={() => void pick(o)}
 						>
-							{busy ? "Sending..." : o.name || o.optionId}
+							{busyId === o.optionId ? "Sending..." : o.name || o.optionId}
 						</button>
 					))}
 				</div>
@@ -888,6 +933,7 @@ export function ChatThread({
 	onScrollAnchorChange,
 	scrollRestoreKey,
 	surfaceActive = true,
+	sending = false,
 }: {
 	messages: ChatMessage[];
 	events: RunEvent[];
@@ -906,6 +952,9 @@ export function ChatThread({
 	scrollRestoreKey?: string | null;
 	/** False while the keep-alive Chat pane is hidden behind another surface. */
 	surfaceActive?: boolean;
+	/** True between optimistic send and the run landing — shows the thinking
+	 * indicator immediately instead of waiting 2 RTTs for pendingRunId. */
+	sending?: boolean;
 }) {
 	// Label = recorded author (username for people, profile/agent name for the
 	// agent); falls back to the live agent name or the generic role label.
@@ -915,11 +964,13 @@ export function ChatThread({
 			? agentName || "Agent"
 			: ROLE_LABEL[m.role] || "Proxima");
 	const agentLabel = agentName || "Agent";
+	const reducedMotion = usePrefersReducedMotion();
 	// The live streaming bubble shows while a run is pending. The owner clears
 	// pendingRunId only AFTER reloading the stored message, so the live text never
 	// double-renders with (or vanishes before) the saved message (anti-flicker).
-	const live = !!pendingRunId;
-	const streaming = live
+	// `sending` covers the pre-run gap (optimistic send → createRun resolves).
+	const live = !!pendingRunId || sending;
+	const streaming = pendingRunId
 		? events
 				.filter((e) => e.type === "message.delta" && e.run_id === pendingRunId)
 				.map((e) => String(e.payload.text || ""))
@@ -1129,7 +1180,10 @@ export function ChatThread({
 	const scrollToBottom = () => {
 		const el = scrollRef.current;
 		if (el) {
-			el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+			el.scrollTo({
+				top: el.scrollHeight,
+				behavior: reducedMotion ? "auto" : "smooth",
+			});
 			pinnedRef.current = true;
 			setAtBottom(true);
 		}

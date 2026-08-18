@@ -2174,6 +2174,171 @@ def test_malformed_guardian_record_blocks_quiescence(
     assert migrate_container_ops(conn, container_id) is False
 
 
+def _proven_dead_guardian_record(
+    record_dir: Path,
+    container_id: int,
+    guardian_id: str,
+    **overrides,
+) -> Path:
+    record = record_dir / f"{container_id}.activity.{guardian_id}.guardian.json"
+    payload = {
+        "sentinel_pid": 2_000_000_011,
+        "sentinel_start": "dead-sentinel",
+        "owner_pid": 2_000_000_012,
+        "owner_start": "dead-owner",
+        "python": sys.executable,
+        "guardian": str(
+            Path(container_activity.__file__).with_name("activity_guardian.py")
+        ),
+    }
+    payload.update(overrides)
+    record.write_text(json.dumps(payload), encoding="utf-8")
+    return record
+
+
+def test_stale_guardian_delete_deadlock_recovers_via_discard(tmp_path: Path):
+    """Audit G1: a proven-dead guardian record no longer deadlocks delete."""
+    api, headers = _api(tmp_path)
+    root = tmp_path / "runtime" / "stale-guardian-delete"
+    container_id = _owned_api_legacy(api, root, "stale-guardian-delete")
+    (root / "keep.txt").write_text("keep", encoding="utf-8")
+    record_dir = tmp_path / ".api.db.container-locks"
+    record_dir.mkdir(mode=0o700, exist_ok=True)
+    guardian_id = "e" * 32
+    record = _proven_dead_guardian_record(record_dir, container_id, guardian_id)
+
+    # The delete still fails closed, but the refusal now names the stale
+    # record and the discard action instead of deadlocking silently.
+    blocked = api.delete("/api/projects/stale-guardian-delete", headers=headers)
+    assert blocked.status_code == 409, blocked.text
+    detail = blocked.json()["detail"]
+    assert detail["code"] == "purge_stale_guardians"
+    assert [item["guardian_id"] for item in detail["stale_records"]] == [
+        guardian_id
+    ]
+    assert record.exists()
+    assert (
+        api.app.state.db.execute(
+            "SELECT 1 FROM projects WHERE id = ?",
+            (container_id,),
+        ).fetchone()
+        is not None
+    )
+
+    discarded = api.post(
+        "/api/projects/stale-guardian-delete/activity-guardians/discard",
+        headers=headers,
+    )
+    assert discarded.status_code == 200, discarded.text
+    body = discarded.json()
+    assert [item["guardian_id"] for item in body["discarded"]] == [guardian_id]
+    assert body["unresolved_processes"] == 0
+    assert not record.exists()
+    audits = (
+        api.app.state.db.execute(
+            "SELECT target_id, metadata FROM audit_log "
+            "WHERE action = 'container.activity_guardian.discard'"
+        ).fetchall()
+    )
+    assert [row["target_id"] for row in audits] == ["stale-guardian-delete"]
+    assert json.loads(audits[0]["metadata"])["guardian_id"] == guardian_id
+
+    deleted = api.delete("/api/projects/stale-guardian-delete", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert not root.exists()
+    assert (
+        api.app.state.db.execute(
+            "SELECT 1 FROM projects WHERE id = ?",
+            (container_id,),
+        ).fetchone()
+        is None
+    )
+
+
+def test_discard_stale_guardian_records_keeps_unproven_records(tmp_path: Path):
+    """Fail-closed stays: a live owner is never discarded as stale."""
+    conn = _database(tmp_path)
+    root = tmp_path / "live-owner-stale"
+    container_id = _legacy_container(conn, root, "live-owner-stale")
+    record_dir = tmp_path / ".proxima.db.container-locks"
+    record_dir.mkdir(mode=0o700)
+    guardian_id = "f" * 32
+    record = _proven_dead_guardian_record(
+        record_dir,
+        container_id,
+        guardian_id,
+        owner_pid=os.getpid(),
+        owner_start=container_activity.process_start_identity(os.getpid()),
+    )
+
+    assert (
+        container_activity.discard_stale_guardian_records(conn, container_id)
+        == []
+    )
+    assert record.exists()
+    recovery = container_registry.recover_container_activity_guardians(
+        conn,
+        container_id,
+    )
+    assert recovery.unresolved == 1
+    assert recovery.stale_records == ()
+
+
+def test_project_delete_keeps_rows_when_dir_removal_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """Audit G3: a failed rmtree must not still delete the project's rows."""
+    api, headers = _api(tmp_path)
+    root = tmp_path / "runtime" / "rmtree-fail"
+    container_id = _owned_api_legacy(api, root, "rmtree-fail")
+    (root / "keep.txt").write_text("keep", encoding="utf-8")
+
+    real_rmtree = shutil.rmtree
+
+    def selective_failure(path, *args, **kwargs):
+        if Path(path) == root.resolve():
+            raise OSError("simulated dir-removal failure")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", selective_failure)
+
+    refused = api.delete("/api/projects/rmtree-fail", headers=headers)
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "project_dir_removal_failed"
+    assert "NOT deleted" in detail["message"]
+    assert (root / "keep.txt").read_text(encoding="utf-8") == "keep"
+    conn = api.app.state.db
+    assert (
+        conn.execute(
+            "SELECT 1 FROM projects WHERE id = ?",
+            (container_id,),
+        ).fetchone()
+        is not None
+    )
+    assert (
+        conn.execute(
+            "SELECT 1 FROM project_areas WHERE project_id = ?",
+            (container_id,),
+        ).fetchone()
+        is not None
+    )
+
+    # Once the cause is gone the honest retry deletes rows and folder.
+    monkeypatch.undo()
+    deleted = api.delete("/api/projects/rmtree-fail", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert not root.exists()
+    assert (
+        conn.execute(
+            "SELECT 1 FROM projects WHERE id = ?",
+            (container_id,),
+        ).fetchone()
+        is None
+    )
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="dead-sentinel reparented writer proof uses Linux /proc",
@@ -3763,10 +3928,16 @@ def test_delete_reports_unresolved_guardian_identity(tmp_path: Path):
     )
     assert response.status_code == 409, response.text
     detail = response.json()["detail"]
-    assert detail["active_processes"] == 0
+    # Proven-dead owner+sentinel: the refusal names the stale record and the
+    # discard action (audit G1) instead of sending the owner after dead
+    # processes - but it still fails closed until the owner discards it.
+    assert detail["code"] == "purge_stale_guardians"
     assert detail["unresolved_processes"] >= 1
+    assert [item["guardian_id"] for item in detail["stale_records"]] == [
+        guardian_id
+    ]
     assert "cannot prove this project's processes have all stopped" in detail["message"]
-    assert detail["next_step"] == refusals.NEXT_STEPS["purge_activity_blocked"]
+    assert detail["next_step"] == refusals.NEXT_STEPS["purge_stale_guardians"]
     assert detail["message"].endswith(detail["next_step"])
     assert root.exists()
     assert record.exists()

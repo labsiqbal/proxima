@@ -672,16 +672,13 @@ export type View =
 	| "chat"
 	| "master"
 	| "projects"
-	| "wiki"
 	| "artifacts"
 	| "workflows"
 	| "activity"
 	| "task"
-	| "graph"
 	| "design"
 	| "inbox"
 	| "profiles"
-	| "runners"
 	| "settings";
 export type FileEntry = {
 	name: string;

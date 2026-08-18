@@ -4,12 +4,15 @@ import { resolve } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { MasterScreen, resolveMasterProjectSlug } from './MasterScreen'
+import { MasterScreen, formatBudget, resolveMasterProjectSlug } from './MasterScreen'
 import { useMasterState } from '../master/MasterStateProvider'
 import { getCommandCatalog } from '../api/commands'
 import { listArtifacts, listReferenceFiles } from '../api/files'
 
-vi.mock('../master/MasterStateProvider', () => ({ useMasterState: vi.fn() }))
+vi.mock('../master/MasterStateProvider', async importOriginal => ({
+  ...(await importOriginal<typeof import('../master/MasterStateProvider')>()),
+  useMasterState: vi.fn(),
+}))
 vi.mock('../api/commands', () => ({ getCommandCatalog: vi.fn() }))
 vi.mock('../api/files', () => ({
   listReferenceFiles: vi.fn(),
@@ -53,6 +56,7 @@ const state = {
       { id: 3, title: 'Review Task', desk_status: 'review', status: 'review', project_name: 'Acme' },
       { id: 4, title: 'Completed Task', desk_status: 'done', status: 'done', project_name: 'Acme' },
       { id: 5, title: 'Failed Task', desk_status: 'failed', status: 'failed', project_name: 'Acme' },
+      { id: 6, title: 'Cancelled Task', desk_status: 'cancelled', status: 'cancelled', project_name: 'Acme' },
     ],
     unattended: false,
     budgets: {
@@ -138,6 +142,7 @@ describe('MasterScreen', () => {
     expect(screen.getByText('Review Task')).toBeInTheDocument()
     expect(screen.getByText('Completed Task')).toBeInTheDocument()
     expect(screen.getByText('Failed Task')).toBeInTheDocument()
+    expect(screen.getByText('Cancelled Task')).toBeInTheDocument()
     expect(screen.getByLabelText('Task status summary')).toHaveTextContent('Queued')
     expect(screen.getByLabelText('Master work panel')).toBeInTheDocument()
   })
@@ -224,9 +229,9 @@ describe('MasterScreen', () => {
     expect(actions.setHomeActive).toHaveBeenCalledWith(false)
   })
 
-  it('routes the compact new Task affordance through the provider-owned draft', async () => {
+  it('routes the compact draft-a-task affordance through the provider-owned draft', async () => {
     render(<MasterScreen token="token" runners={runners as never} onOpenJob={vi.fn()} />)
-    await userEvent.setup().click(screen.getByRole('button', { name: 'New Task' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Draft a task delegation' }))
     expect(actions.seedDraft).toHaveBeenCalledWith('Delegate a new Task: ')
   })
 
@@ -731,6 +736,34 @@ describe('MasterScreen', () => {
     expect(css).toMatch(/\.master-checkpoints\s*\{\s*list-style: none; max-height:[\s\S]*?\* 3/)
   })
 
+  it('opens the Attention inbox from an attention row with no linked Task', async () => {
+    vi.mocked(useMasterState).mockReturnValue({
+      ...state,
+      desk: {
+        ...state.desk,
+        attention: [{
+          id: 'sys:1',
+          kind: 'system',
+          title: 'A runner update is available',
+          target: { view: 'inbox' },
+          inline_ok: false,
+          actions: [],
+          status: 'open',
+          created_at: '2026-01-01 00:00:00',
+        }],
+      },
+    } as never)
+    const before = window.location.href
+    render(<MasterScreen token="token" runners={runners as never} onOpenJob={vi.fn()} />)
+
+    await userEvent.setup().click(
+      screen.getByRole('button', { name: /A runner update is available/ }),
+    )
+
+    expect(new URLSearchParams(window.location.search).get('view')).toBe('inbox')
+    window.history.pushState(null, '', before)
+  })
+
   it('shows an honest reconnect state without starting a polling fallback', () => {
     vi.mocked(useMasterState).mockReturnValue({
       ...state,
@@ -743,7 +776,29 @@ describe('MasterScreen', () => {
     } as never)
     render(<MasterScreen token="token" runners={runners as never} onOpenJob={vi.fn()} />)
     expect(screen.getByText('Live updates are reconnecting')).toBeInTheDocument()
-    expect(screen.getByText(/No polling fallback is running/)).toBeInTheDocument()
+    expect(screen.getByText(/last saved state/)).toBeInTheDocument()
+  })
+
+  it('splits saving state between the backing-runner select and the Unattended pill', async () => {
+    let resolveSave: (() => void) | null = null
+    actions.updateSettings.mockImplementationOnce(
+      () => new Promise<void>(resolve => { resolveSave = () => resolve() }),
+    )
+    render(<MasterScreen token="token" runners={runners as never} onOpenJob={vi.fn()} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Unattended off' }))
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Backing runner' })).toBeEnabled()
+    resolveSave?.()
+    expect(await screen.findByRole('button', { name: 'Unattended off' })).toBeEnabled()
+  })
+})
+
+describe('formatBudget', () => {
+  it('rounds minutes and hours, and stays honest under a minute', () => {
+    expect(formatBudget(30)).toBe('<1m')
+    expect(formatBudget(59)).toBe('<1m')
+    expect(formatBudget(60)).toBe('1m')
+    expect(formatBudget(14400)).toBe('4h')
   })
 })
 

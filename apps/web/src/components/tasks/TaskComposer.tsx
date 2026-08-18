@@ -212,7 +212,11 @@ export function TaskComposer({
 					placeholder="Describe the outcome you want…"
 					textareaLabel="Task brief"
 					promptModes={false}
-					generateKinds={["image", "video", "design"]}
+					// No "video" here: a Task brief routed through opsTaskKind only
+					// understands image/design, and the backend media run path rejects
+					// video kinds — offering it would silently start a plain agent
+					// task whose brief is literal "/video …" text.
+					generateKinds={["image", "design"]}
 					combinedActions
 					submitIconOnly
 					submitLabel="Start task"

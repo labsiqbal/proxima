@@ -1,5 +1,6 @@
 import React from 'react'
 import { ToastCard } from '../ui/Toast'
+import { afterExitAnimation } from '../ui/exitAnimation'
 import {
   appErrorSnapshot,
   dismissAppError,
@@ -26,6 +27,18 @@ export function AppErrorToasts({ onReload }: { onReload?: () => void } = {}) {
     () => emptySnapshot,
   )
   const reload = onReload ?? (() => { window.location.reload() })
+  const [exitingIds, setExitingIds] = React.useState<ReadonlySet<number>>(new Set())
+  const elementsRef = React.useRef(new Map<number, HTMLDivElement>())
+
+  // Exit before removal (audit C4): the toast keeps .is-exiting until
+  // toast-out ends, then the entry leaves the store.
+  const beginExit = (id: number) => {
+    setExitingIds(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
+    afterExitAnimation(elementsRef.current.get(id) ?? null, () => {
+      elementsRef.current.delete(id)
+      dismissAppError(id)
+    })
+  }
 
   if (!errors.length) return null
 
@@ -39,7 +52,12 @@ export function AppErrorToasts({ onReload }: { onReload?: () => void } = {}) {
           title={entry.title}
           body={entry.body}
           dismissLabel={`Dismiss ${entry.title}`}
-          onDismiss={() => dismissAppError(entry.id)}
+          exiting={exitingIds.has(entry.id)}
+          rootRef={el => {
+            if (el) elementsRef.current.set(entry.id, el)
+            else elementsRef.current.delete(entry.id)
+          }}
+          onDismiss={() => beginExit(entry.id)}
         >
           {entry.count > 1 && <span className="toast-count">{`×${entry.count}`}</span>}
           <details className="toast-detail">

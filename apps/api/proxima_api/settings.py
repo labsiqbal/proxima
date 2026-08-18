@@ -31,6 +31,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # How many automatic timeout continuations one job turn chain may consume
     # before the honest stop (T5): job fails / plan pauses with a plain reason.
     "run_continuation_limit": 5,
+    # A run with no heartbeat for this long counts as stalled (worker reaper,
+    # admin/chat "active run" clauses). Registered so the knob is visible and
+    # env-overridable (S3/C5) instead of living only in cfg.get fallbacks.
+    "run_stale_seconds": 60,
+    # Cadence of run heartbeat writes while a turn executes.
+    "run_heartbeat_seconds": 10,
+    # Jobs older than this are swept out of the active tables by the archive
+    # sweep in main.py.
+    "job_archive_days": 30,
+    # The in-process scheduler loop (workflow ticks) starts with the app;
+    # PROXIMA_START_SCHEDULER=0 disables it for diagnostics.
+    "start_scheduler": True,
     "max_upload_bytes": 100 * 1024 * 1024,
     "auth_token_ttl_hours": 24 * 14,
     "seed_users": [],
@@ -66,6 +78,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # local-structural only; cloud credentials never enable egress by themselves.
     "graph_semantic_egress_enabled": False,
     # Group 10 Code graph lifecycle: background drain/audit/debounce cadence.
+    # Registered here and clamped in normalize_config; deliberately not wired to
+    # env vars - tune them via the config dict only (S3 note).
     "code_graph_tick_seconds": 5,
     "code_graph_audit_seconds": 300,
     "code_graph_dirty_debounce_seconds": 15,

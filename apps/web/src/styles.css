@@ -8,9 +8,16 @@
 		0.64,
 		1
 	); /* slight overshoot for press/pop */
+	/* Critically-damped approximation (design-audit-2026-08-17 P1): the default
+	   for reveals/panels/modals — no overshoot. --ease-spring is reserved for
+	   press/pop micro-interactions. */
+	--ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
 	--t-fast: 140ms; /* feedback: hover/active/focus */
 	--t: 220ms; /* reveals, panels */
 	--t-slow: 360ms; /* spatial / larger moves */
+	/* Pointer-down depth for buttons/tiles (rows deepen their background
+	   instead — see the Motion polish section). */
+	--press-scale: 0.97;
 
 	/* ── Design tokens ───────────────────────────────────────────────
      Type scale, radius, and spacing. Edit a token here to update the
@@ -23,6 +30,12 @@
 	--text-lg: 1.15rem;
 	--text-xl: 1.3rem;
 	--text-2xl: 2rem;
+	/* Optical typography pairs (design-audit-2026-08-17 P4): tracking tightens
+	   as size grows, leading is inverse to size. */
+	--tracking-tight: -0.02em;
+	--tracking-tighter: -0.04em;
+	--leading-body: 1.5;
+	--leading-tight: 1.25;
 	--radius-sm: 8px;
 	--radius-md: 12px;
 	--radius-lg: 16px;
@@ -38,6 +51,9 @@
 	--topbar-h: 52px;
 	--mobile-topbar-h: 58px;
 	--toolrail-w: 46px;
+	/* Default left-sidebar width; the resize gesture re-pins it inline on
+	   .app-shell, so call sites can rely on var(--left-w) without a fallback. */
+	--left-w: 294px;
 	--toolpanel-w: 480px;
 	--graph-inspector-width: 21rem;
 	--graph-chat-width: 22rem;
@@ -107,6 +123,7 @@
 	--toast-top: calc(var(--topbar-h) + var(--space-4) + env(safe-area-inset-top));
 	--z-master-popup-scrim: 58;
 	--z-master-popup: 59;
+	--z-modal: 200;
 	/* Notifications sit under toasts - an error toast must never be buried - and
 	   in the same band as the Master popup, which they cannot both occupy at
 	   once (opening either closes the other by outside-click). */
@@ -160,9 +177,24 @@
 	--ui-text-secondary: #4b5563;
 	--ui-text-tertiary: #8a94a6;
 	--shadow-composer: 0 22px 50px rgba(15, 23, 42, 0.12);
+	/* Elevation scale (design-audit-2026-08-17 C1): derived from the same navy
+	   as --shadow-composer. Dark presets re-pin these with a higher alpha —
+	   dark surfaces need heavier shadows to read as elevation. */
+	--shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.1);
+	--shadow-md: 0 6px 20px rgba(15, 23, 42, 0.14);
+	--shadow-lg: 0 16px 44px rgba(15, 23, 42, 0.18);
+	--shadow-drawer: 18px 0 50px rgba(15, 23, 42, 0.18);
 	--ui-surface: #ffffff;
 	--ui-surface-subtle: #f8fafc;
 	--ui-surface-translucent: rgba(255, 255, 255, 0.82);
+	/* Materials (design-audit-2026-08-17 P2): one blur+saturate recipe for
+	   floating chrome, one for scrims. prefers-reduced-transparency collapses
+	   the translucent surface to the opaque one (see the media query by the
+	   theme presets), so chrome degrades to solid without component changes. */
+	--blur-radius-chrome: 12px;
+	--blur-radius-scrim: 3px;
+	--material-chrome: blur(var(--blur-radius-chrome)) saturate(1.6);
+	--material-scrim: blur(var(--blur-radius-scrim));
 	--ui-on-accent: #ffffff;
 	/* The accent when it has to CARRY --ui-on-accent text, rather than BE text.
 	   Same as the accent by default: on a light surface the accent is already dark
@@ -189,6 +221,15 @@
 	--ui-warning: #d97706;
 	--ui-warning-text: #92400e;
 	--ui-warning-bg: #fffbeb;
+	/* Job/work status — one semantic = one signal across Tasks, the Master desk
+	   and the flow diagram (design-audit-2026-08-17 Master C3). Aliases to the
+	   themed hues above, so presets need no per-theme re-pin. The running pulse
+	   stays a modifier on top of the running hue, never a different hue. */
+	--ui-status-running: var(--ui-accent);
+	--ui-status-queued: var(--ui-text-tertiary);
+	--ui-status-review: var(--ui-warning);
+	--ui-status-done: var(--ui-success);
+	--ui-status-failed: var(--ui-danger);
 	--brand-mark-deep: #070a0f;
 	--brand-mark-glow: #172b51;
 	--brand-mark-star: #8db5ff;
@@ -209,6 +250,19 @@
 	--ui-code-bg: #f1f3f5;
 	--ui-code-fg: #1f2937;
 	--ui-scrim: rgba(15, 23, 42, 0.24);
+	/* Aliases for shorthand names older rules already referenced without a
+	   declaration (design-audit-2026-08-17 C1) — an unresolved var() silently
+	   voided the whole property, so hovers and focus outlines were lost. */
+	--ui-text: var(--ui-text-primary);
+	--ui-surface-hover: var(--ui-row-hover-background);
+	--ui-stroke: var(--ui-stroke-primary);
+	--ui-bg: var(--ui-bg-editor);
+	--ui-bg-elevated: var(--ui-surface-subtle);
+	/* Full outline shorthand for call sites that set `outline` in one go. */
+	--focus-ring: var(--focus-ring-width) solid var(--ui-focus-ring);
+	--focus-offset: 2px;
+	/* Composer starts at ~2 lines of body text; the textarea grows from there. */
+	--composer-min-height: 3.2rem;
 	font-family: var(--font-sans);
 }
 
@@ -225,6 +279,7 @@ body {
 	background: var(--ui-chat-surface-background);
 	color: var(--ui-text-primary);
 	font-family: var(--font-sans);
+	line-height: var(--leading-body);
 }
 button,
 input,
@@ -394,6 +449,14 @@ button:disabled {
 .proxima-mark-star {
 	fill: var(--brand-mark-star);
 }
+/* The wordmark next to the mark — a brand label, so tight tracking and a
+   deliberate weight instead of the UA <strong> default (audit Shell P5). */
+.proxima-word {
+	color: var(--ui-text-primary);
+	font-size: var(--text-base);
+	font-weight: 700;
+	letter-spacing: var(--tracking-tight);
+}
 .proxima-mark-boot {
 	width: var(--brand-mark-size-lg);
 	height: var(--brand-mark-size-lg);
@@ -443,7 +506,7 @@ button:disabled {
 	font-size: var(--text-xs);
 	line-height: 1;
 	transform: rotate(-90deg);
-	transition: transform 140ms ease-out;
+	transition: transform var(--t-fast) var(--ease);
 }
 .chevron.open {
 	transform: rotate(0deg);
@@ -524,7 +587,7 @@ button:disabled {
 	border-radius: 50%;
 	background: var(--ui-warning);
 	opacity: 0;
-	transition: opacity 0.15s;
+	transition: opacity var(--t-fast) var(--ease);
 }
 .status-dot.unread {
 	opacity: 1;
@@ -858,7 +921,7 @@ button:disabled {
 }
 .composer textarea {
 	width: 100%;
-	min-height: 76px;
+	min-height: var(--composer-min-height);
 	resize: vertical;
 	border: 0;
 	outline: none;
@@ -945,6 +1008,25 @@ button:disabled {
 .project-lost-action {
 	border-color: color-mix(in srgb, var(--ui-warning) 42%, var(--ui-stroke-secondary));
 	color: var(--ui-warning-text);
+}
+/* Guardian-deadlock recovery (audit G1): the delete refusal lists proven-dead
+   process records and offers the discard action inline, next to the reason. */
+.project-stale-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+.project-stale-detail p {
+	margin: 0;
+}
+.project-stale-detail p + p {
+	margin-top: var(--space-1);
+}
+.project-stale-actions {
+	display: flex;
+	gap: var(--space-2);
+	flex: 0 0 auto;
 }
 .project-relocate-card {
 	width: min(34rem, 92vw);
@@ -1458,7 +1540,7 @@ button:disabled {
 		border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 		border-bottom: none;
 		padding: 16px 14px calc(14px + env(safe-area-inset-bottom, 0px));
-		animation: sheet-up var(--t) var(--ease-spring) both;
+		animation: sheet-up var(--t) var(--ease-out-strong) both;
 	}
 	.modal-card.caps-modal .caps-modal-bar { flex-wrap: wrap; }
 	.modal-card.caps-modal .caps-modal-bar .profile-caps-filter { flex-basis: 100%; }
@@ -1715,8 +1797,11 @@ button:disabled {
 	padding: var(--space-1);
 	border: 1px solid var(--ui-stroke-secondary);
 	border-radius: var(--radius-md);
-	background: var(--ui-surface);
+	background: var(--ui-surface-translucent);
+	backdrop-filter: var(--material-chrome);
 	box-shadow: var(--shadow-composer);
+	animation: dd-in var(--t-fast) var(--ease-out-strong);
+	transform-origin: bottom left;
 }
 .composer-gen-menu button {
 	display: flex;
@@ -1784,7 +1869,10 @@ button:disabled {
 .settings-view textarea {
 	font-family: inherit;
 }
-.settings-view * {
+/* The reset keeps body copy at the family's natural spacing, but the eyebrow's
+   wide tracking is its identity — exclude it or the Settings eyebrow renders
+   tighter than every other screen's (design-audit-2026-08-17 P4). */
+.settings-view *:not(.eyebrow) {
 	letter-spacing: 0;
 }
 .settings-menu {
@@ -1857,6 +1945,9 @@ button:disabled {
 	min-width: 0;
 	display: grid;
 	gap: 14px;
+	/* Section swaps settle instead of cutting — the component re-keys the
+	   content per section, so this runs on each swap (audit P5). */
+	animation: settle-in var(--t-fast) var(--ease) both;
 }
 .settings-content-head {
 	display: flex;
@@ -1870,6 +1961,7 @@ button:disabled {
 	font-size: var(--text-xl);
 	line-height: 1.25;
 	font-weight: 650;
+	letter-spacing: var(--tracking-tight);
 }
 .settings-content-head p {
 	margin: 0;
@@ -2097,7 +2189,7 @@ button:disabled {
 		min-height: var(--mobile-topbar-h);
 		border-bottom: 1px solid var(--ui-stroke-secondary);
 		background: var(--ui-surface-translucent, var(--ui-surface));
-		backdrop-filter: blur(8px);
+		backdrop-filter: var(--material-chrome);
 		color: var(--ui-text-primary);
 		padding: 8px 10px;
 	}
@@ -2127,12 +2219,14 @@ button:disabled {
 		inset: 0 auto 0 0;
 		width: min(86vw, 320px);
 		transform: translateX(-105%);
-		transition: transform 180ms ease-out;
-		box-shadow: 18px 0 50px rgba(15, 23, 42, 0.18);
+		transition: transform var(--t) var(--ease);
+		box-shadow: var(--shadow-drawer);
 	}
 	.sidebar.is-open {
 		transform: translateX(0);
 	}
+	/* The scrim mounts with the open state, so a mount fade keeps the two
+	   halves of the gesture in step (the drawer slides, the scrim fades). */
 	.drawer-scrim {
 		position: fixed;
 		z-index: 20;
@@ -2140,6 +2234,7 @@ button:disabled {
 		border: 0;
 		background: var(--ui-scrim);
 		padding: 0;
+		animation: scrim-in var(--t-fast) var(--ease);
 	}
 	.mobile-only {
 		display: inline-grid;
@@ -2363,13 +2458,13 @@ button:disabled {
 	background: var(--ui-stroke-secondary);
 	transform: translateX(-50%);
 	transition:
-		background 0.12s,
-		width 0.12s;
+		background var(--t-fast) var(--ease),
+		width var(--t-fast) var(--ease);
 }
 .resize-handle:hover::after,
 .resize-handle:active::after {
 	width: 3px;
-	background: var(--ui-accent, #3b82f6);
+	background: var(--ui-accent);
 }
 @media (min-width: 768px) {
 	.resize-left {
@@ -2523,7 +2618,7 @@ button:disabled {
 .compact-empty h1.compact-empty-title {
 	color: var(--ui-text);
 	font-size: clamp(1.6rem, 3vw, 2.2rem);
-	letter-spacing: -0.02em;
+	letter-spacing: var(--tracking-tight);
 	font-weight: 650;
 }
 .compact-empty-lead {
@@ -2699,7 +2794,16 @@ button:disabled {
 	margin-top: var(--space-3);
 }
 .chat-line.enter {
-	animation: chat-in 0.18s ease-out;
+	animation: chat-in var(--t-fast) var(--ease);
+}
+/* Every dynamically-mounted chat element shares the chat-in reveal — these
+   .enter classes were rendered with no matching animation and hard-cut in
+   (design-audit-2026-08-17 chat C3). */
+.approval-card.enter,
+.tool-cards.enter,
+.quick-replies.enter,
+.qform.enter {
+	animation: chat-in var(--t) var(--ease);
 }
 @keyframes chat-in {
 	from {
@@ -2763,6 +2867,7 @@ button:disabled {
 	font-size: var(--text-md);
 	box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
 	cursor: pointer;
+	animation: chat-in var(--t) var(--ease);
 }
 .scroll-bottom:hover {
 	color: var(--ui-text-primary);
@@ -2792,9 +2897,11 @@ button:disabled {
 }
 .md h1 {
 	font-size: var(--text-xl);
+	letter-spacing: var(--tracking-tight);
 }
 .md h2 {
 	font-size: var(--text-lg);
+	letter-spacing: var(--tracking-tight);
 }
 .md h3 {
 	font-size: var(--text-md);
@@ -2863,6 +2970,27 @@ button:disabled {
 	display: flex;
 	gap: 6px;
 	justify-content: flex-end;
+}
+/* Per-message chrome is hover-reveal on fine pointers — the thread stays a
+   reading surface, actions appear under the cursor (design-audit-2026-08-17
+   chat #9). Coarse pointers (touch) have no hover, so they always show. */
+.message-actions,
+.turn-restore {
+	opacity: 0;
+	transition: opacity var(--t-fast) var(--ease);
+}
+.chat-line:hover .message-actions,
+.chat-line:focus-within .message-actions,
+.chat-line:hover .turn-restore,
+.chat-line:focus-within .turn-restore,
+.message-review-wrap.open .message-actions {
+	opacity: 1;
+}
+@media (pointer: coarse) {
+	.message-actions,
+	.turn-restore {
+		opacity: 1;
+	}
 }
 .message-action {
 	border: 1px solid var(--ui-stroke-tertiary);
@@ -3350,6 +3478,10 @@ button:disabled {
 }
 
 /* ── Theme presets ────────────────────────────────────────────────── */
+/* NOTE: :root[data-theme="dark"] is declared TWICE — here and again ~11k
+   lines down (the "Compact Ops / Code shell" warm-charcoal block). The
+   duplication is tracked in docs/wiki/design-audit-2026-08-17.md (P5) and
+   deliberately left for a later wave; theme.tokens.test.ts guards parity. */
 :root[data-theme="dark"] {
 	color-scheme: dark;
 	--ui-accent: #4f8cff;
@@ -3406,6 +3538,12 @@ button:disabled {
 	--ui-warning: #f0a92e;
 	--ui-warning-text: #fbbf24;
 	--ui-warning-bg: color-mix(in srgb, var(--ui-warning) 12%, var(--ui-surface));
+	/* Dark elevation needs a heavier alpha than the light scale or floating
+	   chrome reads flat against the dark surface (design-audit-2026-08-17 C1). */
+	--shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+	--shadow-md: 0 6px 20px rgba(0, 0, 0, 0.45);
+	--shadow-lg: 0 16px 44px rgba(0, 0, 0, 0.55);
+	--shadow-drawer: 18px 0 50px rgba(0, 0, 0, 0.5);
 }
 
 :root[data-theme="ocean"] {
@@ -3446,6 +3584,23 @@ button:disabled {
 	--ui-bg-sidebar: #eefaf1;
 }
 
+/* ── Accessibility preferences (token-level, so components never branch) ── */
+/* Reduced transparency: translucent chrome collapses to its opaque surface;
+   the blur stays but has nothing translucent to act on. */
+@media (prefers-reduced-transparency: reduce) {
+	:root {
+		--ui-surface-translucent: var(--ui-surface);
+	}
+}
+/* Increased contrast: strokes promote one step up the ramp, focus rings widen. */
+@media (prefers-contrast: more) {
+	:root {
+		--ui-stroke-tertiary: var(--ui-stroke-secondary);
+		--ui-stroke-secondary: var(--ui-stroke-primary);
+		--focus-ring-width: 4px;
+	}
+}
+
 /* ── Code block copy button ───────────────────────────────────────── */
 .code-block {
 	position: relative;
@@ -3463,8 +3618,8 @@ button:disabled {
 	padding: 4px 8px;
 	opacity: 0.55;
 	transition:
-		opacity 0.12s,
-		color 0.12s;
+		opacity var(--t-fast) var(--ease),
+		color var(--t-fast) var(--ease);
 	cursor: pointer;
 }
 .code-block:hover .copy-btn {
@@ -3491,8 +3646,8 @@ button:disabled {
 	padding: 8px;
 	cursor: pointer;
 	transition:
-		border-color 0.12s,
-		box-shadow 0.12s;
+		border-color var(--t-fast) var(--ease),
+		box-shadow var(--t-fast) var(--ease);
 }
 .theme-swatch:hover {
 	border-color: var(--ui-stroke-primary);
@@ -3655,7 +3810,7 @@ button:disabled {
 	align-items: center;
 	color: var(--ui-text-tertiary);
 	flex: 0 0 auto;
-	transition: transform 0.12s ease;
+	transition: transform var(--t-fast) var(--ease);
 }
 .tree-chevron.open {
 	transform: rotate(90deg);
@@ -3840,8 +3995,11 @@ button:disabled {
 	overflow: auto;
 	border: 1px solid var(--ui-stroke-secondary);
 	border-radius: var(--radius-md);
-	background: var(--ui-surface);
+	background: var(--ui-surface-translucent);
+	backdrop-filter: var(--material-chrome);
 	box-shadow: var(--shadow-composer);
+	animation: dd-in var(--t-fast) var(--ease-out-strong);
+	transform-origin: top left;
 }
 .project-switcher-row {
 	display: flex;
@@ -3921,8 +4079,8 @@ button:disabled {
 	background: transparent;
 	color: var(--ui-text-tertiary);
 	transition:
-		color 0.12s,
-		background 0.12s;
+		color var(--t-fast) var(--ease),
+		background var(--t-fast) var(--ease);
 }
 .tool-btn:hover:not(:disabled) {
 	color: var(--ui-text-primary);
@@ -4313,6 +4471,11 @@ button:disabled {
 	color: var(--ui-text-tertiary);
 	transform: rotate(90deg);
 	flex: 0 0 auto;
+	transition: transform var(--t-fast) var(--ease);
+}
+/* The glyph is ▸; open points it down (270°) so the caret hints at the menu. */
+.dd-btn[aria-expanded="true"] .dd-caret {
+	transform: rotate(270deg);
 }
 .dd-badge {
 	font-size: var(--text-2xs);
@@ -4337,17 +4500,23 @@ button:disabled {
 	gap: 4px;
 	border: 1px solid var(--ui-stroke-secondary);
 	border-radius: var(--radius-md);
-	background: var(--ui-surface);
-	box-shadow: 0 14px 34px rgba(15, 23, 42, 0.18);
+	background: var(--ui-surface-translucent);
+	backdrop-filter: var(--material-chrome);
+	box-shadow: var(--shadow-lg);
 	padding: 7px;
+	/* Grows from its trigger corner (design-audit-2026-08-17 C4). */
+	animation: dd-in var(--t-fast) var(--ease-out-strong);
+	transform-origin: top left;
 }
 .dd-menu.right {
 	left: auto;
 	right: 0;
+	transform-origin: top right;
 }
 .dd-menu.up {
 	top: auto;
 	bottom: calc(100% + 6px);
+	transform-origin: bottom left;
 }
 .dd-item {
 	display: flex;
@@ -4391,7 +4560,7 @@ button:disabled {
 	height: 16px;
 	border-radius: 50%;
 	background: var(--ui-text-tertiary);
-	transition: background 0.15s;
+	transition: background var(--t-fast) var(--ease);
 }
 .toggle-pill.on {
 	border-color: var(--ui-accent);
@@ -4442,10 +4611,13 @@ button:disabled {
 	flex-direction: column;
 	gap: 2px;
 	padding: 6px;
-	background: var(--ui-surface);
+	background: var(--ui-surface-translucent);
+	backdrop-filter: var(--material-chrome);
 	border: 1px solid var(--ui-stroke-secondary);
 	border-radius: var(--radius-md);
 	box-shadow: var(--shadow-composer);
+	animation: dd-in var(--t-fast) var(--ease-out-strong);
+	transform-origin: top right;
 }
 .user-menu-head {
 	display: flex;
@@ -5569,14 +5741,14 @@ div.result-media {
 	padding: 5px 12px;
 	font-size: var(--text-sm);
 	cursor: pointer;
-	transition: background 0.15s ease;
+	transition: background var(--t-fast) var(--ease);
 }
 .activity-toggle:hover {
 	background: var(--ui-surface-hover, var(--ui-surface-subtle));
 }
 .activity-caret {
 	display: inline-block;
-	transition: transform 0.15s ease;
+	transition: transform var(--t-fast) var(--ease);
 	font-size: var(--text-2xs);
 }
 .activity-caret.open {
@@ -6002,6 +6174,17 @@ div.result-media {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-6);
+	animation: settle-in var(--t-fast) var(--ease) both;
+}
+@keyframes settle-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
 }
 /* Phone: the head stops trying to be one row. The title keeps the scope control
    beside it, the tabs take their own full-width line, and that line scrolls
@@ -6069,6 +6252,18 @@ div.result-media {
 	grid-template-columns: repeat(auto-fill, minmax(var(--artifacts-card-min-width), 1fr));
 	gap: var(--space-4);
 }
+/* Capped positional stagger — the .stagger-item recipe, indexed by position so
+   the grid needs no inline --i from the component (audit P7). */
+.artifacts-grid > * {
+	animation: list-in var(--t) var(--ease) both;
+}
+.artifacts-grid > *:nth-child(2) { animation-delay: 34ms; }
+.artifacts-grid > *:nth-child(3) { animation-delay: 68ms; }
+.artifacts-grid > *:nth-child(4) { animation-delay: 102ms; }
+.artifacts-grid > *:nth-child(5) { animation-delay: 136ms; }
+.artifacts-grid > *:nth-child(6) { animation-delay: 170ms; }
+.artifacts-grid > *:nth-child(7) { animation-delay: 204ms; }
+.artifacts-grid > *:nth-child(n+8) { animation-delay: 238ms; }
 .artifacts-card {
 	position: relative;
 	display: flex;
@@ -6106,6 +6301,10 @@ div.result-media {
 	width: 100%;
 	height: 100%;
 	object-fit: contain;
+	transition: transform var(--t) var(--ease);
+}
+.artifacts-card-open:hover .artifacts-thumb-img {
+	transform: scale(1.02);
 }
 .artifacts-thumb-video {
 	position: relative;
@@ -6394,7 +6593,7 @@ div.result-media {
 	display: grid;
 	place-items: center;
 	background: var(--ui-scrim);
-	backdrop-filter: blur(3px);
+	backdrop-filter: var(--material-scrim);
 	padding: 20px;
 }
 .modal-card {
@@ -7116,7 +7315,8 @@ div.result-media {
 	cursor: grabbing;
 }
 /* Both floating clusters share one spec, so the toolbar and the zoom cluster are
-   the same height and sit at the same inset on opposite corners. */
+   the same height and sit at the same inset on opposite corners. Floating
+   chrome over a canvas is translucent material; docked chrome stays opaque. */
 .graph-zoom-controls,
 .graph-canvas-tools {
 	position: absolute;
@@ -7127,7 +7327,16 @@ div.result-media {
 	padding: var(--space-1);
 	border: 1px solid var(--ui-stroke-secondary);
 	border-radius: var(--radius-md);
-	background: var(--ui-surface);
+	background: var(--ui-surface-translucent);
+	backdrop-filter: var(--material-chrome);
+}
+/* Without backdrop-filter the translucent wash has nothing to blur against —
+   fall back to the opaque surface so labels stay readable. */
+@supports not (backdrop-filter: blur(1px)) {
+	.graph-zoom-controls,
+	.graph-canvas-tools {
+		background: var(--ui-surface);
+	}
 }
 .graph-zoom-controls {
 	right: var(--space-3);
@@ -7191,6 +7400,28 @@ div.result-media {
 .graph-node {
 	cursor: pointer;
 	outline: none;
+	/* Programmatic moves (chat redraws) tween instead of teleporting; while
+	   grabbing, the pointer drives the node 1:1 with only a fast press-scale. */
+	transition: transform var(--t) var(--ease);
+	transform-box: fill-box;
+	transform-origin: center;
+}
+.graph-node.grabbing {
+	transition: transform var(--t-fast) var(--ease);
+	transform: scale(1.02);
+}
+.graph-node.grabbing rect {
+	fill: var(--ui-row-active-background);
+	stroke: var(--ui-accent);
+}
+/* Link-drag hints: the hovered destination takes the accent, an invalid drop
+   target takes the danger hue (design-audit-2026-08-17 Workflows C7). */
+.graph-node.link-target rect {
+	fill: var(--ui-row-hover-background);
+	stroke: var(--ui-accent);
+}
+.graph-node.link-invalid rect {
+	stroke: var(--ui-danger);
 }
 .graph-node.draggable {
 	cursor: grab;
@@ -7234,16 +7465,21 @@ div.result-media {
 }
 .graph-node.st-running .graph-node-dot,
 .graph-node.st-ready .graph-node-dot {
-	fill: var(--ui-accent);
+	fill: var(--ui-status-running);
+}
+/* A running node breathes — the pulse is a modifier on the running hue, not
+   a different signal (design-audit-2026-08-17 Workflows P4). */
+.graph-node.st-running .graph-node-dot {
+	animation: pulse 1.4s ease-in-out infinite;
 }
 .graph-node.st-review .graph-node-dot {
-	fill: var(--ui-warning);
+	fill: var(--ui-status-review);
 }
 .graph-node.st-done .graph-node-dot {
-	fill: var(--ui-success);
+	fill: var(--ui-status-done);
 }
 .graph-node.st-failed .graph-node-dot {
-	fill: var(--ui-danger);
+	fill: var(--ui-status-failed);
 }
 .graph-node-name {
 	fill: var(--ui-text-primary);
@@ -7828,6 +8064,13 @@ div.result-media {
 	font-size: var(--text-sm);
 }
 /* Plan-canvas durable merge/push lines (same copy family as ChangesReview). */
+.graph-connection-hint {
+	margin: 0;
+	padding: var(--space-2) var(--space-4);
+	border-bottom: 1px solid var(--ui-stroke-secondary);
+	color: var(--ui-text-tertiary);
+	font-size: var(--text-xs);
+}
 .graph-merge-note {
 	padding: var(--space-2) var(--space-4);
 	border-bottom: 1px solid var(--ui-stroke-secondary);
@@ -7997,6 +8240,11 @@ div.result-media {
 	background: var(--ui-row-hover-background);
 }
 .job-row-head {
+	/* The list scrolls; the column labels stay (design-audit-2026-08-17 Master P7). */
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--ui-surface);
 	font-size: var(--text-2xs);
 	font-weight: 600;
 	text-transform: uppercase;
@@ -8029,24 +8277,34 @@ div.result-media {
 	background: var(--ui-surface);
 	color: var(--ui-text-secondary);
 }
-.job-pill.running,
-.job-pill.queued {
-	color: var(--ui-accent);
+/* Status hues come from the one --ui-status-* mapping shared with the Master
+   desk and the flow diagram (design-audit-2026-08-17 Master C3). */
+.job-pill.running {
+	color: var(--ui-status-running);
 	border-color: color-mix(
 		in srgb,
-		var(--ui-accent) 35%,
+		var(--ui-status-running) 35%,
 		var(--ui-stroke-secondary)
 	);
 	background: var(--ui-row-active-background);
 }
+.job-pill.queued {
+	color: var(--ui-status-queued);
+	border-color: color-mix(
+		in srgb,
+		var(--ui-status-queued) 45%,
+		var(--ui-stroke-secondary)
+	);
+	background: var(--ui-surface-subtle);
+}
 .job-pill.review {
 	color: var(--ui-warning-text);
-	border-color: color-mix(in srgb, var(--ui-warning) 35%, transparent);
+	border-color: color-mix(in srgb, var(--ui-status-review) 35%, transparent);
 	background: var(--ui-warning-bg);
 }
 .job-pill.done {
 	color: var(--ui-success-strong);
-	border-color: color-mix(in srgb, var(--ui-success) 35%, transparent);
+	border-color: color-mix(in srgb, var(--ui-status-done) 35%, transparent);
 	background: var(--ui-success-bg);
 }
 .job-pill.failed,
@@ -9500,7 +9758,7 @@ div.result-media {
 }
 .ds-canvas-busy .ds-ai-loading {
 	box-shadow: 0 12px 36px rgba(15, 23, 42, 0.18);
-	backdrop-filter: blur(10px);
+	backdrop-filter: var(--material-chrome);
 	background: color-mix(in srgb, var(--ui-surface) 88%, transparent);
 }
 @keyframes app-spin {
@@ -9987,7 +10245,7 @@ div.result-media {
 	padding: var(--space-3) var(--space-5);
 	border-bottom: 1px solid var(--ui-stroke-tertiary);
 	background: var(--ui-surface-translucent);
-	backdrop-filter: blur(var(--space-3));
+	backdrop-filter: var(--material-chrome);
 }
 .moodboard-toolbar > div:first-child {
 	margin-right: var(--space-2);
@@ -10228,7 +10486,7 @@ button.moodboard-add-method:hover {
 	background: color-mix(in srgb, var(--ui-bg-editor) 88%, transparent);
 	color: var(--ui-text-secondary);
 	text-decoration: none;
-	backdrop-filter: blur(var(--space-1));
+	backdrop-filter: var(--material-chrome);
 }
 .moodboard-actions a:hover,
 .moodboard-actions button:hover,
@@ -10719,7 +10977,7 @@ button.moodboard-add-method:hover {
 }
 .ds-start h1 {
 	font-size: var(--text-xl);
-	letter-spacing: -0.02em;
+	letter-spacing: var(--tracking-tight);
 	margin: 0 0 6px;
 }
 .ds-start > .ds-start-inner > p {
@@ -10843,7 +11101,7 @@ button.moodboard-add-method:hover {
 /* (ambience now lives on .main-pane so every window shares it — no per-screen glow) */
 .ds-start-inner.center h1 {
 	font-weight: 700;
-	letter-spacing: -0.03em;
+	letter-spacing: var(--tracking-tighter);
 	text-wrap: balance;
 }
 .ds-sub {
@@ -12011,7 +12269,7 @@ button.moodboard-add-method:hover {
 }
 .ds-canvas-busy .ds-ai-loading {
 	background: var(--ui-surface-translucent);
-	backdrop-filter: blur(12px);
+	backdrop-filter: var(--material-chrome);
 }
 
 /* Design Studio — full edit panel (Canva/Figma-style) */
@@ -12071,7 +12329,7 @@ button.moodboard-add-method:hover {
 	content: "▸";
 	color: var(--ui-text-tertiary);
 	font-size: 10px;
-	transition: transform 0.14s ease;
+	transition: transform var(--t-fast) var(--ease);
 }
 .ds-prop-section[open] > summary {
 	color: var(--ui-text-tertiary);
@@ -12247,7 +12505,7 @@ button.moodboard-add-method:hover {
 	border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 	background: var(--ui-surface);
 	transform: translateY(120%);
-	transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+	transition: transform var(--t) var(--ease-out-strong);
 	box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.45);
 	padding: var(--space-4);
 }
@@ -12442,12 +12700,46 @@ button.moodboard-add-method:hover {
 	}
 }
 
-/* Buttons — layered press: transform + shadow, spring on release (§5.6) */
+/* Buttons — layered press: transform + shadow, spring on release (§5.6).
+   One transition recipe for every clickable control, so hover/active/focus
+   resolve instead of cutting (design-audit-2026-08-17 C2, all surfaces). */
 .primary-button,
 .ghost-button,
 .seg button,
 .row-action,
-.kanban-del {
+.kanban-del,
+.nav-item,
+.tool-btn,
+.icon-button,
+.user-menu-item,
+.group-toggle,
+.shell-mode-switch button,
+.tool-rail-btn,
+.su-id,
+.attach-btn,
+.composer-modes button,
+.composer-gen-menu button,
+.slash-popover button,
+.quick-reply-btn,
+.approval-btn,
+.qform-chip,
+.message-action,
+.review-btn,
+.review-tabs button,
+.activity-toggle,
+.scroll-bottom,
+.result-card,
+.job-row,
+.flow-node,
+.dd-btn,
+.dd-item,
+.settings-menu-item,
+.inbox-entry,
+.artifacts-card-open,
+.artifacts-row-open,
+.artifacts-badge,
+.theme-swatch,
+.toggle-pill {
 	transition:
 		background-color var(--t-fast) var(--ease),
 		color var(--t-fast) var(--ease),
@@ -12461,9 +12753,47 @@ button.moodboard-add-method:hover {
 		color-mix(in srgb, var(--ui-accent) 55%, transparent);
 	transform: translateY(-1px);
 }
+/* Pointer-down feedback: tiles and buttons press inward on the press scale… */
 .primary-button:active,
-.ghost-button:active {
-	transform: scale(0.97);
+.ghost-button:active,
+.tool-btn:active,
+.icon-button:active,
+.shell-mode-switch button:active,
+.tool-rail-btn:active,
+.attach-btn:active,
+.composer-modes button:active,
+.quick-reply-btn:active,
+.approval-btn:active,
+.qform-chip:active,
+.message-action:active,
+.review-btn:active,
+.review-tabs button:active,
+.activity-toggle:active,
+.scroll-bottom:active,
+.result-card:active,
+.dd-btn:active,
+.artifacts-card-open:active,
+.artifacts-badge:active,
+.theme-swatch:active,
+.toggle-pill:active,
+.row-action:active {
+	transform: scale(var(--press-scale));
+}
+/* …rows deepen their background instead (scaling a full-width row reads as
+   layout jiggle, not press). */
+.nav-item:active,
+.user-menu-item:active,
+.group-toggle:active,
+.su-id:active,
+.composer-gen-menu button:active,
+.slash-popover button:active,
+.dd-item:active,
+.settings-menu-item:active,
+.inbox-entry:active,
+.artifacts-row-open:active,
+.job-row:active,
+.flow-node:active {
+	background: var(--ui-row-active-background);
 }
 .ghost-button:hover {
 	transform: translateY(-1px);
@@ -12476,16 +12806,20 @@ button.moodboard-add-method:hover {
 		border-color var(--t-fast) var(--ease),
 		box-shadow var(--t) var(--ease),
 		transform var(--t) var(--ease);
-	will-change: transform;
 }
 .kanban-card:hover,
 .wf-card:hover {
 	transform: translateY(-3px);
-	box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.45);
+	box-shadow: var(--shadow-md);
+	/* Promote to a compositor layer only while the lift is actually animating —
+	   a standing will-change pinned a layer for every card on the board. */
+	will-change: transform;
 }
 .kanban-card:active,
 .wf-card:active {
 	transform: translateY(-1px);
+	/* Press arrives fast; the release keeps the slower ease. */
+	transition-duration: var(--t-fast);
 }
 
 /* Segmented control — smooth bg/color + a growing underline on the active option */
@@ -12536,12 +12870,14 @@ button.moodboard-add-method:hover {
 		color var(--t) var(--ease);
 }
 
-/* Modals — scale-from-center + fade; backdrop blur eases in; never a hard cut */
+/* Modals — scale-from-center + fade; backdrop blur eases in; never a hard cut.
+   Critically damped (--ease-out-strong): alerts resolve, they don't bounce;
+   the spring stays reserved for press/pop micro-interactions (audit P1). */
 .modal-scrim {
-	animation: scrim-in var(--t-fast) var(--ease) both;
+	animation: scrim-in var(--t-fast) var(--ease-out-strong) both;
 }
 .modal-card {
-	animation: modal-pop var(--t) var(--ease-spring) both;
+	animation: modal-pop var(--t) var(--ease-out-strong) both;
 	transform-origin: center;
 }
 @keyframes scrim-in {
@@ -12560,6 +12896,78 @@ button.moodboard-add-method:hover {
 	to {
 		opacity: 1;
 		transform: none;
+	}
+}
+
+/* Exits mirror the enters at --t-fast — dismissals leave faster than they
+   arrived (design-audit-2026-08-17 C4). Components keep the node mounted with
+   an .is-exiting class until animationend, then unmount. */
+.modal-scrim.is-exiting {
+	animation: scrim-out var(--t-fast) var(--ease) both;
+}
+.modal-card.is-exiting,
+.master-popup.is-exiting {
+	animation: modal-out var(--t-fast) var(--ease) both;
+}
+.toast.is-exiting {
+	animation: toast-out var(--t-fast) var(--ease) both;
+}
+.dd-menu.is-exiting,
+.user-menu.is-exiting,
+.project-switcher-menu.is-exiting,
+.composer-gen-menu.is-exiting {
+	animation: dd-out var(--t-fast) var(--ease) both;
+}
+@keyframes scrim-out {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+@keyframes modal-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateY(6px) scale(0.98);
+	}
+}
+@keyframes toast-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateY(calc(var(--space-2) * -1));
+	}
+}
+/* Shared dropdown/menu motion: a short fade+rise from the trigger corner.
+   Enter lives on the menu classes themselves (see .dd-menu / .user-menu /
+   .project-switcher-menu / .composer-gen-menu, each with its own
+   transform-origin). */
+@keyframes dd-in {
+	from {
+		opacity: 0;
+		transform: translateY(calc(var(--space-1) * -1)) scale(0.98);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+@keyframes dd-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateY(calc(var(--space-1) * -1)) scale(0.98);
 	}
 }
 
@@ -12659,17 +13067,17 @@ button.moodboard-add-method:hover {
 	transition: background-color var(--t) var(--ease);
 }
 .flow-node.st-done .flow-dot {
-	background: var(--ui-success);
+	background: var(--ui-status-done);
 }
 .flow-node.st-running .flow-dot {
-	background: var(--ui-accent);
+	background: var(--ui-status-running);
 	animation: pulse 1.4s ease-in-out infinite;
 }
 .flow-node.st-failed .flow-dot {
-	background: var(--ui-danger);
+	background: var(--ui-status-failed);
 }
 .flow-node.st-review .flow-dot {
-	background: var(--ui-warning);
+	background: var(--ui-status-review);
 }
 .flow-num {
 	width: 18px;
@@ -13839,7 +14247,7 @@ button.moodboard-add-method:hover {
 .archive-type-ic.mono {
 	font-family: var(--font-mono, monospace);
 	font-size: var(--text-2xs);
-	letter-spacing: -0.5px;
+	letter-spacing: var(--tracking-tight);
 }
 .archive-type-ic.lg {
 	width: 40px;
@@ -14823,7 +15231,11 @@ button.moodboard-add-method:hover {
   --shadow-shell-card: 0 0.75rem 2.5rem color-mix(in srgb, var(--ui-text-primary) 8%, transparent);
 }
 :root[data-theme="dark"] {
-  /* Surfaces here are warm charcoal (R≥G≥B). The base dark accent #4f8cff is a cold,
+  /* DUPLICATE dark preset — this is the second of two :root[data-theme="dark"]
+     blocks (the first sits in "Theme presets" ~11k lines up). The split is
+     tracked in docs/wiki/design-audit-2026-08-17.md (P5) and intentionally
+     kept for this wave; theme.tokens.test.ts guards parity between them.
+     Surfaces here are warm charcoal (R≥G≥B). The base dark accent #4f8cff is a cold,
      vivid sky-blue that clashes against them, so soften it toward the same temperature:
      lower saturation, a hair warmer. Still unmistakably blue (PRODUCT.md), just no
      longer fighting the neutrals. */
@@ -14909,7 +15321,7 @@ button.moodboard-add-method:hover {
 }
 .ops-hero { width: 100%; text-align: center; }
 .ops-kicker { margin: 0 0 var(--space-2); color: var(--ui-text-tertiary); font-size: var(--text-sm); }
-.ops-hero h1 { margin: 0; font-size: clamp(var(--text-2xl), 4vw, 3rem); letter-spacing: -.04em; }
+.ops-hero h1 { margin: 0; font-size: clamp(var(--text-2xl), 4vw, 3rem); letter-spacing: var(--tracking-tighter); }
 .ops-hero > p:not(.ops-kicker) { max-width: 42rem; margin-inline: auto; color: var(--ui-text-secondary); line-height: 1.6; }
 .ops-recovery-link { margin-top: var(--space-3); }
 .ops-attention-strip {
@@ -15111,7 +15523,8 @@ button.moodboard-add-method:hover {
   overflow: hidden;
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: var(--radius-md);
-  background: var(--ui-surface);
+  background: var(--ui-surface-translucent);
+  backdrop-filter: var(--material-chrome);
   box-shadow: var(--shadow-lg);
   padding: var(--space-2);
 }
@@ -15127,6 +15540,7 @@ button.moodboard-add-method:hover {
 .task-composer-error { margin: var(--space-2) 0 0; color: var(--ui-danger); font-size: var(--text-sm); }
 .task-workspace-view { min-height: 0; }
 .task-workspace-state { padding: var(--space-4); }
+.task-connection-hint { margin: 0 0 var(--space-3); color: var(--ui-text-tertiary); font-size: var(--text-xs); }
 .task-project-context {
   display: flex;
   align-items: center;
@@ -15433,7 +15847,7 @@ button.moodboard-add-method:hover {
 	padding: var(--space-5) var(--master-chat-column-inline-padding) var(--space-6);
 	scroll-behavior: smooth;
 }
-.master-message { max-width: 100%; border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); }
+.master-message { max-width: 100%; border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); transition: opacity var(--t) var(--ease); }
 .master-message > strong { display: block; margin-bottom: var(--space-2); color: var(--ui-text-tertiary); font-size: var(--text-xs); }
 .master-message-target {
 	display: block;
@@ -15728,9 +16142,10 @@ button.moodboard-add-method:hover {
 	line-height: 1.3;
 }
 .master-work-count small { font-size: var(--text-2xs); line-height: 1.3; }
-.master-work-count.running b { color: var(--ui-success-strong); }
-.master-work-count.review b { color: var(--ui-accent); }
-.master-work-count.failed b { color: var(--ui-danger-strong); }
+.master-work-count.running b { color: var(--ui-status-running); }
+.master-work-count.review b { color: var(--ui-status-review); }
+.master-work-count.failed b,
+.master-work-count.cancelled b { color: var(--ui-status-failed); }
 /* Nothing in that state: the reading recedes instead of shouting a zero. */
 .master-work-count[data-empty='true'] b { color: var(--ui-text-tertiary); font-weight: 500; }
 /* Three Task rows plus room for the state label above them, so the bounded
@@ -15767,12 +16182,12 @@ button.moodboard-add-method:hover {
 .master-job strong { font-size: var(--text-sm); }
 .master-job small { margin-top: var(--space-1); color: var(--ui-text-tertiary); font-size: var(--text-xs); }
 .master-job-status { width: var(--space-2); height: var(--space-2); border-radius: var(--radius-full); background: var(--ui-stroke-primary); }
-.master-job-status.running { background: var(--ui-success); }
-.master-job-status.queued { background: var(--ui-warning); }
-.master-job-status.review { background: var(--ui-accent); }
-.master-job-status.done { background: var(--ui-success-strong); }
+.master-job-status.running { background: var(--ui-status-running); }
+.master-job-status.queued { background: var(--ui-status-queued); }
+.master-job-status.review { background: var(--ui-status-review); }
+.master-job-status.done { background: var(--ui-status-done); }
 .master-job-status.failed,
-.master-job-status.cancelled { background: var(--ui-danger); }
+.master-job-status.cancelled { background: var(--ui-status-failed); }
 .master-needs-list { list-style: none; max-height: calc((var(--master-control-height) + var(--space-4)) * 3); margin: 0; overflow: auto; padding: 0; }
 .master-needs-list li { border-bottom: 1px solid var(--ui-stroke-tertiary); }
 .master-needs-list li:last-child { border-bottom: 0; }
@@ -15927,6 +16342,10 @@ button.moodboard-add-method:hover {
 @keyframes master-popup-in {
 	from { opacity: 0; transform: translateY(var(--space-3)) scale(0.98); }
 }
+/* The popup grows from the corner its trigger sits in (design-audit-2026-08-17
+   Master C5). */
+.master-popup-root.corner-right .master-popup { transform-origin: bottom right; }
+.master-popup-root.corner-left .master-popup { transform-origin: bottom left; }
 .master-popup-head {
 	display: flex;
 	align-items: center;
@@ -15937,7 +16356,7 @@ button.moodboard-add-method:hover {
 	border-bottom: 1px solid var(--ui-stroke-tertiary);
 	padding: var(--space-2) var(--space-3);
 	background: var(--ui-surface-translucent);
-	backdrop-filter: blur(var(--space-2));
+	backdrop-filter: var(--material-chrome);
 }
 .master-popup-head > div,
 .master-popup-head nav {
@@ -16161,7 +16580,7 @@ button.moodboard-add-method:hover {
 .running-popover-actions { display: flex; align-items: center; gap: var(--space-1); }
 .attention-popover { position: absolute; top: calc(var(--attention-trigger-size) + var(--space-2)); right: 0; width: min(var(--attention-width), calc(100vw - var(--space-4))); max-height: var(--attention-max-height); overflow: auto; border: 1px solid var(--ui-stroke-secondary); border-radius: var(--radius-lg); background: var(--ui-surface); box-shadow: var(--shadow-composer); animation: attention-in var(--t) var(--ease); }
 @keyframes attention-in { from { opacity: 0; transform: translateY(calc(var(--space-2) * -1)); } }
-.attention-popover > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ui-stroke-tertiary); padding: var(--space-4); background: var(--ui-surface-translucent); backdrop-filter: blur(var(--space-2)); }
+.attention-popover > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--ui-stroke-tertiary); padding: var(--space-4); background: var(--ui-surface-translucent); backdrop-filter: var(--material-chrome); }
 .attention-popover h2 { margin: 0; font-size: var(--text-lg); }
 .attention-popover .eyebrow { margin: 0 0 var(--space-1); }
 .attention-list { list-style: none; margin: 0; padding: 0; }
@@ -16191,7 +16610,7 @@ button.moodboard-add-method:hover {
 .attention-actions .attention-dismiss:hover { color: var(--ui-text-primary); }
 /* The footer is the promise the ephemeral header depends on: dismissing loses
    nothing, because the Inbox still has it. */
-.attention-foot { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); border-top: 1px solid var(--ui-stroke-tertiary); padding: var(--space-3) var(--space-4); background: var(--ui-surface-translucent); backdrop-filter: blur(var(--space-2)); }
+.attention-foot { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); border-top: 1px solid var(--ui-stroke-tertiary); padding: var(--space-3) var(--space-4); background: var(--ui-surface-translucent); backdrop-filter: var(--material-chrome); }
 .attention-foot small { color: var(--ui-text-tertiary); font-size: var(--text-2xs); }
 
 /* Inbox destination (#158) - the persistent record behind the ephemeral header.
@@ -16201,7 +16620,7 @@ button.moodboard-add-method:hover {
    without touching the un-overridden *-bg surface tokens. */
 .inbox-view { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .inbox-head { display: flex; align-items: flex-end; gap: var(--space-4); border-bottom: 1px solid var(--ui-stroke-tertiary); padding: var(--space-4) var(--space-5); }
-.inbox-head-title h1 { margin: 0; font-size: var(--text-xl); }
+.inbox-head-title h1 { margin: 0; font-size: var(--text-xl); letter-spacing: var(--tracking-tight); }
 .inbox-head-title .eyebrow { margin: 0 0 var(--space-1); }
 .inbox-head-actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
 .inbox-filter { display: flex; align-items: center; gap: var(--space-2); }
@@ -16270,7 +16689,7 @@ button.moodboard-add-method:hover {
 .turn-restore .text-button { min-height: var(--master-control-height); padding-inline: var(--space-2); }
 .turn-restore span { color: var(--ui-danger-strong); font-size: var(--text-xs); }
 
-.tour-scrim { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: var(--space-4); background: var(--ui-scrim); backdrop-filter: blur(var(--space-1)); }
+.tour-scrim { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: var(--space-4); background: var(--ui-scrim); backdrop-filter: var(--material-scrim); }
 .core-tour { width: min(100%, var(--tour-width)); border: 1px solid var(--ui-stroke-secondary); border-radius: var(--radius-xl); padding: var(--space-6); background: var(--ui-surface); box-shadow: var(--shadow-composer); animation: tour-in var(--t) var(--ease); }
 @keyframes tour-in { from { opacity: 0; transform: translateY(var(--space-3)) scale(0.98); } }
 .tour-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); margin-bottom: var(--space-6); }

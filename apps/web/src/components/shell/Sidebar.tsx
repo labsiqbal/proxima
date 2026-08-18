@@ -61,7 +61,7 @@ export function Sidebar(props: {
     switch (item.id) {
       case 'chat': return props.currentView === 'chat' && !inWorkflowChat
       case 'activity': return props.currentView === 'activity' || props.currentView === 'task' || props.currentView === 'home'
-      case 'workflows': return props.currentView === 'workflows' || props.currentView === 'graph' || inWorkflowChat
+      case 'workflows': return props.currentView === 'workflows' || inWorkflowChat
       default: return props.currentView === item.id
     }
   }

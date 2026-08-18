@@ -153,8 +153,10 @@ class RunWorker:
         self.active_runs: dict[int, tuple] = {}
         self.run_tasks: dict[int, asyncio.Task] = {}
         self.stop_event = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
         self.task = asyncio.create_task(self.loop())
 
     async def stop(self) -> None:
@@ -2375,7 +2377,25 @@ class RunWorker:
                     except Exception:
                         pass
                 try:
-                    if codex_master:
+                    if guarded_runner_key is not None:
+                        # Guarded runs are cached under their per-run
+                        # cache_scope; recycle with the exact same key or the
+                        # pop misses and the wedged process stays cached.
+                        (
+                            guarded_spec,
+                            guarded_home,
+                            guarded_cwd,
+                            guarded_master,
+                            guarded_scope,
+                        ) = guarded_runner_key
+                        await self.app.state.acp_manager.recycle(
+                            guarded_spec,
+                            guarded_home,
+                            guarded_cwd,
+                            master_chat_only=guarded_master,
+                            cache_scope=guarded_scope,
+                        )
+                    elif codex_master:
                         await self.app.state.acp_manager.recycle(
                             spec,
                             hermes_home,
@@ -2388,7 +2408,7 @@ class RunWorker:
                     logging.getLogger("proxima.worker").exception(
                         "failed to recycle agent process after timeout"
                     )
-                reason = "Hermes runner timed out"
+                reason = f"{spec.display_name} runner timed out"
                 with self.app.state.db_lock:
                     failed = (
                         db.execute(
@@ -2424,7 +2444,7 @@ class RunWorker:
                     outcome = self._continue_after_timeout(run)
                     if outcome.get("run_id"):
                         reason = (
-                            f"Hermes runner timed out after {timeout}s - "
+                            f"{spec.display_name} runner timed out after {timeout}s - "
                             f"auto-continuing ({outcome['continuation']}/{outcome['limit']})"
                         )
                         db.execute(
@@ -2561,10 +2581,48 @@ class RunWorker:
                 raise recycle_error
 
     def cancel(self, run_id: int) -> None:
+        """User-cancel of a live run: session/cancel AND a process recycle.
+
+        session/cancel is fire-and-forget and a turn wedged inside a blocking
+        tool call can't process it, so the cached process is recycled (killed)
+        too — same mechanism as the timeout recycle — guaranteeing the agent
+        actually stops and the next run in this session doesn't reuse a busy
+        process.
+        """
         entry = self.active_runs.get(run_id)
-        if entry:
-            proc, sid = entry
-            proc.cancel(sid)
+        if not entry:
+            return
+        entry[0].cancel(entry[1])
+        key = entry[2] if len(entry) > 2 else None
+        if key is None:
+            return
+        spec, hermes_home, cwd, master_chat_only, cache_scope = key
+
+        async def _recycle() -> None:
+            try:
+                await self.app.state.acp_manager.recycle(
+                    spec,
+                    hermes_home,
+                    cwd,
+                    master_chat_only=master_chat_only,
+                    cache_scope=cache_scope,
+                )
+            except Exception:
+                logging.getLogger("proxima.worker").exception(
+                    "failed to recycle agent process after cancel"
+                )
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            running.create_task(_recycle())
+            return
+        # Called from a request thread: hand the recycle to the worker loop.
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(loop.create_task, _recycle())
 
     def _auto_approve_on(self, run_id: int) -> bool:
         """Resolve auto-approval from the durable run and Task policy.
@@ -2602,7 +2660,7 @@ class RunWorker:
         entry = self.active_runs.get(run_id)
         if not entry:
             return False
-        proc, _sid = entry
+        proc = entry[0]
         resolved = bool(proc.resolve_permission(request_id, option_id))
         if resolved:
             with self.app.state.db_lock:

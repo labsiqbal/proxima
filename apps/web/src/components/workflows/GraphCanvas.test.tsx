@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GraphJob, WorkflowGraph } from '../../types'
 import {
   captureCanvasIntent,
+  clampViewToBounds,
   GraphCanvas,
   refitGraphView,
+  rubberBandView,
   statusLabel,
 } from './GraphCanvas'
+import { springStep } from './useSpringView'
 import { layoutGraph } from '../../screens/graphLayout'
 
 const chain = (count = 3): WorkflowGraph => {
@@ -411,9 +414,12 @@ describe('GraphCanvas refitting', () => {
     })
 
     // Mid-pan resize must not rewrite k while the pan origin is still live.
+    // The graph exactly fills the viewport width here, so horizontal panning is
+    // pure overshoot and tracks with rubber-band resistance (0.35); vertical is
+    // still in bounds and tracks 1:1.
     const mid = readTransform(canvas)
     expect(mid.k).toBeCloseTo(before.k)
-    expect(mid.x).toBeCloseTo(before.x + 60)
+    expect(mid.x).toBeCloseTo(before.x + 60 * 0.35)
     expect(mid.y).toBeCloseTo(before.y + 30)
     expect(frameQueue.size).toBe(0)
 
@@ -522,6 +528,179 @@ describe('GraphCanvas refitting', () => {
       'translate(0 197) scale(0.5)',
     )
     expect(getComputedStyle(canvas.querySelector(':scope > g')!).transitionDuration).toBe('0s')
+  })
+
+  it('resists pan overshoot past the layout bounds and clamps the resting view', () => {
+    const layout = layoutGraph(chain())
+    const viewport = { width: 960, height: 480 }
+    // In-bounds pans track 1:1.
+    expect(rubberBandView({ x: 0, y: 200, k: 1 }, viewport, layout)).toEqual({ x: 0, y: 200, k: 1 })
+    // Overshoot keeps only a resisted fraction of its travel.
+    const resisted = rubberBandView({ x: 100, y: -50, k: 1 }, viewport, layout)
+    expect(resisted.x).toBeCloseTo(35)
+    expect(resisted.y).toBeCloseTo(-17.5)
+    // Wherever the pointer went, the resting view lands fully inside.
+    const clamped = clampViewToBounds({ x: 100, y: -50, k: 1 }, viewport, layout)
+    expect(clamped.x).toBeCloseTo(0)
+    expect(clamped.y).toBeCloseTo(0)
+    expect(clamped.k).toBe(1)
+  })
+
+  it('glides a critically damped spring to its target without overshoot', () => {
+    const stiffness = (2 * Math.PI / 0.3) ** 2
+    const damping = 2 * Math.sqrt(stiffness)
+    let value = 0
+    let velocity = 0
+    for (let frame = 0; frame < 240; frame += 1) {
+      const next = springStep(value, 100, velocity, 1 / 60, stiffness, damping)
+      value = next.value
+      velocity = next.velocity
+      expect(value).toBeLessThanOrEqual(100.001)
+    }
+    expect(value).toBeCloseTo(100, 1)
+  })
+
+  it('keeps sloppy clicks from moving nodes and commits a real drag once', () => {
+    const onMoveNode = vi.fn()
+    function HysteresisHarness() {
+      const [selectedId, setSelectedId] = React.useState<string | null>(null)
+      return <GraphCanvas
+        job={job}
+        plan={chain()}
+        profiles={[]}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        onDeselect={() => setSelectedId(null)}
+        editable
+        onMoveNode={onMoveNode}
+        onConnect={vi.fn()}
+        onDisconnect={vi.fn()}
+        onAddNode={vi.fn()}
+        onAddScript={vi.fn()}
+        onAddTrigger={vi.fn()}
+        hasTrigger={false}
+      />
+    }
+    render(<HysteresisHarness />)
+    const canvas = screen.getByLabelText('Canvas refit plan workflow graph')
+    vi.spyOn(canvas, 'getBoundingClientRect').mockImplementation(() => rect(960, 480))
+    act(() => {
+      triggerResize()
+      flushFrames()
+    })
+    const fitted = readTransform(canvas)
+    const start = layoutGraph(chain()).nodes.find(node => node.id === 'node-1')!
+    const pointerX = fitted.x + start.x * fitted.k
+    const pointerY = fitted.y + start.y * fitted.k
+    const node = screen.getByRole('button', { name: 'Node 1, Pending' })
+
+    // A 4px tremor is a click: it selects but never converts to a drag.
+    act(() => {
+      fireEvent.pointerDown(node, { button: 0, clientX: pointerX, clientY: pointerY })
+    })
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: pointerX + 4, clientY: pointerY })
+      fireEvent.pointerUp(window, { clientX: pointerX + 4, clientY: pointerY })
+    })
+    expect(node).toHaveClass('selected')
+    expect(onMoveNode).not.toHaveBeenCalled()
+
+    // A real drag converts past the hysteresis, grabs the node, and commits
+    // exactly once — on release, not per pointermove.
+    act(() => {
+      fireEvent.pointerDown(node, { button: 0, clientX: pointerX, clientY: pointerY })
+    })
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: pointerX + 40, clientY: pointerY + 20 })
+    })
+    expect(node).toHaveClass('grabbing')
+    expect(onMoveNode).not.toHaveBeenCalled()
+    act(() => {
+      fireEvent.pointerUp(window, { clientX: pointerX + 40, clientY: pointerY + 20 })
+    })
+    expect(onMoveNode).toHaveBeenCalledTimes(1)
+    expect(onMoveNode).toHaveBeenCalledWith('node-1', start.x + 40, start.y + 20)
+    expect(node).not.toHaveClass('grabbing')
+  })
+
+  it('hints link targets during a drag and fades the pending edge on an invalid drop', () => {
+    // Fake only the timeout APIs — faking rAF would replace this suite's own
+    // frame-queue stub and the refit would never run.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    try {
+      const onConnect = vi.fn()
+      function LinkHarness() {
+        const [selectedId, setSelectedId] = React.useState<string | null>(null)
+        return <GraphCanvas
+          job={job}
+          plan={chain()}
+          profiles={[]}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onDeselect={() => setSelectedId(null)}
+          editable
+          onMoveNode={vi.fn()}
+          onConnect={onConnect}
+          onDisconnect={vi.fn()}
+          onAddNode={vi.fn()}
+          onAddScript={vi.fn()}
+          onAddTrigger={vi.fn()}
+          hasTrigger={false}
+        />
+      }
+      render(<LinkHarness />)
+      const canvas = screen.getByLabelText('Canvas refit plan workflow graph')
+      vi.spyOn(canvas, 'getBoundingClientRect').mockImplementation(() => rect(960, 480))
+      act(() => {
+        triggerResize()
+        flushFrames()
+      })
+      const source = screen.getByRole('button', { name: 'Node 1, Pending' })
+      const target = screen.getByRole('button', { name: 'Node 2, Pending' })
+      const handle = source.querySelector('.graph-handle-out')!
+
+      act(() => {
+        fireEvent.pointerDown(handle, { button: 0, clientX: 260, clientY: 194 })
+      })
+      // Hovering a valid destination tags it link-target…
+      act(() => {
+        fireEvent.pointerMove(window, { clientX: 380, clientY: 204 })
+      })
+      expect(target).toHaveClass('link-target')
+      // …and hovering the source itself tags it link-invalid.
+      act(() => {
+        fireEvent.pointerMove(window, { clientX: 100, clientY: 204 })
+      })
+      expect(source).toHaveClass('link-invalid')
+      // Dropping on empty canvas connects nothing; the pending edge fades out
+      // over --t-fast instead of being cut.
+      act(() => {
+        fireEvent.pointerUp(window, { clientX: 700, clientY: 400 })
+      })
+      expect(onConnect).not.toHaveBeenCalled()
+      expect(canvas.querySelector('.graph-edge-pending')).not.toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(500)
+      })
+      expect(canvas.querySelector('.graph-edge-pending')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('normalizes line-mode wheel deltas before zooming', () => {
+    render(<CanvasHarness plan={chain()} />)
+    const canvas = screen.getByLabelText('Canvas refit plan workflow graph')
+    vi.spyOn(canvas, 'getBoundingClientRect').mockImplementation(() => rect(960, 480))
+    act(() => {
+      triggerResize()
+      flushFrames()
+    })
+    expect(readTransform(canvas).k).toBeCloseTo(1)
+
+    // One line-mode notch must zoom by a line's worth of pixels, not 1/16th of it.
+    fireEvent.wheel(canvas, { deltaY: -3, deltaMode: 1, clientX: 480, clientY: 240 })
+    expect(readTransform(canvas).k).toBeCloseTo(Math.exp(0.072), 3)
   })
 })
 

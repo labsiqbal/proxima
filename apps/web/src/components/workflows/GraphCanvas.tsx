@@ -3,6 +3,7 @@ import type { GraphJob, GraphNodeState, Profile, WorkflowGraph } from '../../typ
 import { lastOutputLine } from '../tasks/planProjection'
 import { layoutGraph } from '../../screens/graphLayout'
 import type { GraphLayout } from '../../screens/graphLayout'
+import { useSpringView } from './useSpringView'
 
 // The one dependency canvas (extracted from GraphScreen for slice 3): the
 // Workflows editor renders it editable, and the Tasks screen reuses it as the
@@ -38,6 +39,24 @@ const ZOOM_MIN = 0.35
 const ZOOM_MAX = 2.5
 const FIT_ZOOM_MIN = 0.01
 const HANDLE_RADIUS = 6
+// Camera spring: critically damped (damping ratio 1) with a ~0.3s response, so
+// programmatic camera moves (zoom buttons, Fit, refits) glide from wherever the
+// view currently is instead of teleporting.
+const VIEW_SPRING_RESPONSE = 0.3
+const VIEW_SPRING_STIFFNESS = (2 * Math.PI / VIEW_SPRING_RESPONSE) ** 2
+const VIEW_SPRING_DAMPING = 2 * Math.sqrt(VIEW_SPRING_STIFFNESS)
+// A click stays a click: only this much pointer travel converts it into a drag.
+const DRAG_HYSTERESIS_PX = 10
+// Pan overshoot past the canvas edges tracks with diminishing resistance.
+const RUBBER_BAND_RESISTANCE = 0.35
+// Fling: velocity from the last few moves, projected this far out on release.
+const PAN_TRAIL_LENGTH = 3
+const PAN_MOMENTUM_SECONDS = 0.15
+const PAN_FLING_MAX_VELOCITY = 4000
+// Wheel zoom: exponential step per pixel, plus the pixel height of one
+// line-mode delta (Firefox reports wheel deltas in lines, not pixels).
+const ZOOM_WHEEL_SPEED = 0.0015
+const WHEEL_LINE_HEIGHT = 16
 
 export type CanvasView = { x: number; y: number; k: number }
 type Point = { x: number; y: number }
@@ -46,9 +65,12 @@ export type CanvasIntent =
   | { mode: 'fit' }
   | { mode: 'manual'; k: number; focus: Point }
 
-/** Pointer gesture in progress. The canvas can only be doing one at a time. */
+/** Pointer gesture in progress. The canvas can only be doing one at a time.
+ *  `node-pending` is the hysteresis window: the pointer is down on a node
+ *  (selection already happened) but has not travelled far enough to drag it. */
 type Gesture =
   | { kind: 'pan'; from: Point; origin: Point }
+  | { kind: 'node-pending'; nodeId: string; down: Point; grab: Point }
   | { kind: 'node'; nodeId: string; grab: Point }
   | { kind: 'link'; from: string }
   | null
@@ -79,6 +101,61 @@ function centeredFit(viewport: Viewport, layout: GraphLayout, k: number): Canvas
     x: (viewport.width - layout.width * k) / 2 - layout.x * k,
     y: (viewport.height - layout.height * k) / 2 - layout.y * k,
   }
+}
+
+/** The resting range for a view at scale `k`: pan offsets that keep every node
+ *  reachable on screen. When the graph is smaller than the viewport the range
+ *  collapses to a single centered point, so lo/hi come pre-sorted. */
+function viewBounds(viewport: Viewport, layout: GraphLayout, k: number) {
+  const minX = -layout.x * k
+  const maxX = viewport.width - (layout.x + layout.width) * k
+  const minY = -layout.y * k
+  const maxY = viewport.height - (layout.y + layout.height) * k
+  return {
+    loX: Math.min(minX, maxX),
+    hiX: Math.max(minX, maxX),
+    loY: Math.min(minY, maxY),
+    hiY: Math.max(minY, maxY),
+  }
+}
+
+/** Hard limits for a resting view — where the camera may come to a stop. */
+export function clampViewToBounds(view: CanvasView, viewport: Viewport, layout: GraphLayout): CanvasView {
+  const bounds = viewBounds(viewport, layout, view.k)
+  return {
+    k: view.k,
+    x: clamp(view.x, bounds.loX, bounds.hiX),
+    y: clamp(view.y, bounds.loY, bounds.hiY),
+  }
+}
+
+/** While the pointer is down, panning past the edge is allowed but resisted, so
+ *  the boundary reads as a rubber band rather than a wall. Release springs the
+ *  view back inside via clampViewToBounds. */
+export function rubberBandView(view: CanvasView, viewport: Viewport, layout: GraphLayout): CanvasView {
+  const bounds = viewBounds(viewport, layout, view.k)
+  const resist = (value: number, low: number, high: number) => (
+    value < low ? low + (value - low) * RUBBER_BAND_RESISTANCE
+      : value > high ? high + (value - high) * RUBBER_BAND_RESISTANCE
+        : value
+  )
+  return {
+    k: view.k,
+    x: resist(view.x, bounds.loX, bounds.hiX),
+    y: resist(view.y, bounds.loY, bounds.hiY),
+  }
+}
+
+/** Topmost node under a graph point (later nodes paint over earlier ones). */
+function hitTestNode(layout: GraphLayout, point: Point): string | null {
+  for (let index = layout.nodes.length - 1; index >= 0; index -= 1) {
+    const node = layout.nodes[index]
+    if (point.x >= node.x && point.x <= node.x + node.width
+      && point.y >= node.y && point.y <= node.y + node.height) {
+      return node.id
+    }
+  }
+  return null
 }
 
 /**
@@ -113,15 +190,12 @@ export function refitGraphView(
   const k = Math.min(intent.k, fitK)
   const preferredX = viewport.width / 2 - intent.focus.x * k
   const preferredY = viewport.height / 2 - intent.focus.y * k
-  const minX = -layout.x * k
-  const maxX = viewport.width - (layout.x + layout.width) * k
-  const minY = -layout.y * k
-  const maxY = viewport.height - (layout.y + layout.height) * k
+  const bounds = viewBounds(viewport, layout, k)
 
   return {
     k,
-    x: clamp(preferredX, Math.min(minX, maxX), Math.max(minX, maxX)),
-    y: clamp(preferredY, Math.min(minY, maxY), Math.max(minY, maxY)),
+    x: clamp(preferredX, bounds.loX, bounds.hiX),
+    y: clamp(preferredY, bounds.loY, bounds.hiY),
   }
 }
 
@@ -155,13 +229,31 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     [layout.nodes],
   )
   const svgRef = React.useRef<SVGSVGElement | null>(null)
-  const [view, setView] = React.useState<CanvasView>({ x: 0, y: 0, k: 1 })
+  // Snap when motion is reduced — or when the preference can't be read at all
+  // (jsdom, ancient browsers): animating is the enhancement, never the default.
+  const reducedMotion = React.useCallback(
+    () => typeof window.matchMedia !== 'function'
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    [],
+  )
+  const { view, getView, animateTo, setInstant, cancelSpring } = useSpringView(
+    { x: 0, y: 0, k: 1 },
+    { stiffness: VIEW_SPRING_STIFFNESS, damping: VIEW_SPRING_DAMPING, reducedMotion },
+  )
   const [gesture, setGesture] = React.useState<Gesture>(null)
   const [linkAt, setLinkAt] = React.useState<Point | null>(null)
   const [selectedEdge, setSelectedEdge] = React.useState<string | null>(null)
+  // A dragged node's position stays local to the canvas for the whole gesture —
+  // the plan (and its autosave) only hears about it once, on release.
+  const [dragPosition, setDragPosition] = React.useState<{ nodeId: string; x: number; y: number } | null>(null)
+  // Link-drag hint for the node under the cursor, and the ghost of a pending
+  // edge dropped somewhere invalid (fades out instead of being cut).
+  const [linkHover, setLinkHover] = React.useState<{ id: string; valid: boolean } | null>(null)
+  const [linkFade, setLinkFade] = React.useState<{ d: string } | null>(null)
   const intentRef = React.useRef<CanvasIntent>({ mode: 'fit' })
   const refitFrame = React.useRef(0)
   const pendingRefit = React.useRef(false)
+  const panTrail = React.useRef<Array<{ t: number; x: number; y: number }>>([])
   const gestureRef = React.useRef<Gesture>(null)
   gestureRef.current = gesture
   const geometryKey = React.useMemo(
@@ -202,8 +294,8 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     const box = live.current.layout
     if (!size || !box.nodes.length || !box.width || !box.height) return
     const next = refitGraphView(size, box, intentRef.current)
-    setView(current => sameView(current, next) ? current : next)
-  }, [viewport])
+    if (!sameView(getView(), next)) animateTo(next)
+  }, [viewport, getView, animateTo])
 
   const scheduleRefit = React.useCallback(() => {
     if (gestureRef.current) {
@@ -233,23 +325,22 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
   }, [])
 
   const zoomTo = React.useCallback((nextK: number, focus?: Point) => {
-    setView(current => {
-      const zoomMin = current.k < ZOOM_MIN ? FIT_ZOOM_MIN : ZOOM_MIN
-      const k = Math.min(ZOOM_MAX, Math.max(zoomMin, nextK))
-      if (Math.abs(k - current.k) < 0.001) return current
-      if (intentRef.current.mode === 'fit' && current.k < ZOOM_MIN && k < current.k) return current
-      const rect = svgRef.current?.getBoundingClientRect()
-      const at = focus ?? { x: (rect?.width ?? 0) / 2, y: (rect?.height ?? 0) / 2 }
-      // Keep whatever sits under `at` pinned there while the scale changes.
-      const next = {
-        k,
-        x: at.x - (at.x - current.x) * (k / current.k),
-        y: at.y - (at.y - current.y) * (k / current.k),
-      }
-      rememberManualZoom(next)
-      return next
-    })
-  }, [rememberManualZoom])
+    const current = getView()
+    const zoomMin = current.k < ZOOM_MIN ? FIT_ZOOM_MIN : ZOOM_MIN
+    const k = Math.min(ZOOM_MAX, Math.max(zoomMin, nextK))
+    if (Math.abs(k - current.k) < 0.001) return
+    if (intentRef.current.mode === 'fit' && current.k < ZOOM_MIN && k < current.k) return
+    const rect = svgRef.current?.getBoundingClientRect()
+    const at = focus ?? { x: (rect?.width ?? 0) / 2, y: (rect?.height ?? 0) / 2 }
+    // Keep whatever sits under `at` pinned there while the scale changes.
+    const next = {
+      k,
+      x: at.x - (at.x - current.x) * (k / current.k),
+      y: at.y - (at.y - current.y) * (k / current.k),
+    }
+    rememberManualZoom(next)
+    animateTo(next)
+  }, [rememberManualZoom, getView, animateTo])
 
   // React attaches wheel listeners passively at the root, so a non-passive native
   // listener is the only way to zoom without the page scrolling underneath.
@@ -260,9 +351,13 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
       event.preventDefault()
       const rect = element.getBoundingClientRect()
       const focus = { x: event.clientX - rect.left, y: event.clientY - rect.top }
-      setView(current => {
+      // Line-mode wheels (Firefox) report deltas in lines, not pixels.
+      const deltaY = event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? event.deltaY * WHEEL_LINE_HEIGHT
+        : event.deltaY
+      setInstant(current => {
         const zoomMin = current.k < ZOOM_MIN ? FIT_ZOOM_MIN : ZOOM_MIN
-        const k = Math.min(ZOOM_MAX, Math.max(zoomMin, current.k * Math.exp(-event.deltaY * 0.0015)))
+        const k = Math.min(ZOOM_MAX, Math.max(zoomMin, current.k * Math.exp(-deltaY * ZOOM_WHEEL_SPEED)))
         if (Math.abs(k - current.k) < 0.001) return current
         if (intentRef.current.mode === 'fit' && current.k < ZOOM_MIN && k < current.k) return current
         const next = {
@@ -276,12 +371,14 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     }
     element.addEventListener('wheel', onWheel, { passive: false })
     return () => element.removeEventListener('wheel', onWheel)
-  }, [rememberManualZoom])
+  }, [rememberManualZoom, setInstant])
 
+  // Fit goes through the same coalesced refit path as resizes, and the refit
+  // itself springs the camera to the framed view instead of snapping to it.
   const fit = React.useCallback(() => {
     intentRef.current = { mode: 'fit' }
-    applyRefit()
-  }, [applyRefit])
+    scheduleRefit()
+  }, [scheduleRefit])
 
   // The canvas viewport changes when Plan Chat, workflow metadata, the inspector,
   // or the browser itself changes size. Observe the actual SVG rather than trying
@@ -308,53 +405,140 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     scheduleRefit()
   }, [geometryKey, layout.x, layout.y, layout.width, layout.height, scheduleRefit])
 
+  /** The node under a graph point as a link-drop candidate: valid unless it is
+   *  the source itself or a trigger (an entry point can never be an edge's far
+   *  end). Drives both the hover hint per frame and the drop on release. */
+  const linkTargetAt = React.useCallback((point: Point, from: string): { id: string; valid: boolean } | null => {
+    const { layout: currentLayout, plan: currentPlan } = live.current
+    const id = hitTestNode(currentLayout, point)
+    if (!id) return null
+    const targetNode = currentPlan.nodes.find(node => node.id === id)
+    return { id, valid: id !== from && !!targetNode && targetNode.type !== 'trigger' }
+  }, [])
+
+  /** Pan release: seed the camera spring with the fling velocity measured over
+   *  the last few moves (projection ∝ velocity, no fixed duration) and bring
+   *  any rubber-band overshoot back inside the bounds. */
+  const releasePan = React.useCallback((event: PointerEvent) => {
+    const trail = panTrail.current
+    panTrail.current = []
+    if (!trail.length) return
+    const size = viewport()
+    const box = live.current.layout
+    if (!size || !box.nodes.length) return
+    let velocityX = 0
+    let velocityY = 0
+    const first = trail[0]
+    const last = trail[trail.length - 1]
+    const span = (last.t - first.t) / 1000
+    const idle = (event.timeStamp - last.t) / 1000
+    if (span > 0.005 && idle < 0.1) {
+      // Guard against two samples landing on the same timestamp: cap the fling.
+      const cap = Math.min(1, PAN_FLING_MAX_VELOCITY / (Math.hypot(last.x - first.x, last.y - first.y) / span || 1))
+      velocityX = (last.x - first.x) / span * cap
+      velocityY = (last.y - first.y) / span * cap
+    }
+    const current = getView()
+    const projected = {
+      ...current,
+      x: current.x + velocityX * PAN_MOMENTUM_SECONDS,
+      y: current.y + velocityY * PAN_MOMENTUM_SECONDS,
+    }
+    const target = clampViewToBounds(projected, size, box)
+    if (sameView(current, target) && !velocityX && !velocityY) return
+    rememberManualPan(target)
+    animateTo(target, { x: velocityX, y: velocityY, k: 0 })
+  }, [viewport, getView, rememberManualPan, animateTo])
+
+  // The ghost pending edge lingers for one fast token duration, then unmounts.
+  React.useEffect(() => {
+    if (!linkFade) return
+    const raw = getComputedStyle(document.documentElement).getPropertyValue('--t-fast').trim()
+    const parsed = raw.endsWith('ms') ? Number.parseFloat(raw) : raw.endsWith('s') ? Number.parseFloat(raw) * 1000 : Number.NaN
+    const timer = window.setTimeout(() => setLinkFade(null), (Number.isFinite(parsed) ? parsed : 140) + 50)
+    return () => window.clearTimeout(timer)
+  }, [linkFade])
+
   // Listening on the window rather than capturing the pointer means a gesture
   // still completes when the pointer is released outside the canvas.
   React.useEffect(() => {
     if (!gesture) return
     const onMove = (event: PointerEvent) => {
       if (gesture.kind === 'pan') {
-        setView(current => {
-          const next = {
+        panTrail.current.push({ t: event.timeStamp, x: event.clientX, y: event.clientY })
+        if (panTrail.current.length > PAN_TRAIL_LENGTH) panTrail.current.shift()
+        setInstant(current => {
+          const raw = {
             ...current,
             x: gesture.origin.x + (event.clientX - gesture.from.x),
             y: gesture.origin.y + (event.clientY - gesture.from.y),
           }
+          const size = viewport()
+          const box = live.current.layout
+          const next = size && box.nodes.length ? rubberBandView(raw, size, box) : raw
           rememberManualPan(next)
           return next
         })
         return
       }
       const point = toGraphPoint(event)
+      if (gesture.kind === 'node-pending') {
+        // Sloppy clicks must not move nodes: travel past the hysteresis first,
+        // then the node tracks 1:1 from the original grab offset.
+        const travelled = Math.hypot(event.clientX - gesture.down.x, event.clientY - gesture.down.y)
+        if (travelled < DRAG_HYSTERESIS_PX) return
+        setGesture({ kind: 'node', nodeId: gesture.nodeId, grab: gesture.grab })
+        setDragPosition({
+          nodeId: gesture.nodeId,
+          x: Math.round(point.x - gesture.grab.x),
+          y: Math.round(point.y - gesture.grab.y),
+        })
+        return
+      }
       if (gesture.kind === 'node') {
-        live.current.onMoveNode(
-          gesture.nodeId,
-          Math.round(point.x - gesture.grab.x),
-          Math.round(point.y - gesture.grab.y),
-        )
+        setDragPosition({
+          nodeId: gesture.nodeId,
+          x: Math.round(point.x - gesture.grab.x),
+          y: Math.round(point.y - gesture.grab.y),
+        })
         return
       }
       setLinkAt(point)
+      setLinkHover(linkTargetAt(point, gesture.from))
     }
     const onUp = (event: PointerEvent) => {
       const endedNodeDrag = gesture.kind === 'node'
+      if (gesture.kind === 'pan') {
+        releasePan(event)
+      }
+      if (gesture.kind === 'node') {
+        // One commit per drag: the plan (and autosave) only sees the resting spot.
+        const point = toGraphPoint(event)
+        const base = live.current.positions.get(gesture.nodeId)
+        const x = Math.round(point.x - gesture.grab.x)
+        const y = Math.round(point.y - gesture.grab.y)
+        if (base && (base.x !== x || base.y !== y)) {
+          live.current.onMoveNode(gesture.nodeId, x, y)
+        }
+        setDragPosition(null)
+      }
       if (gesture.kind === 'link') {
         const point = toGraphPoint(event)
-        const { layout: currentLayout, plan: currentPlan, onConnect: connect } = live.current
-        let target: string | null = null
-        for (let index = currentLayout.nodes.length - 1; index >= 0; index -= 1) {
-          const node = currentLayout.nodes[index]
-          if (point.x >= node.x && point.x <= node.x + node.width
-            && point.y >= node.y && point.y <= node.y + node.height) {
-            target = node.id
-            break
+        const target = linkTargetAt(point, gesture.from)
+        if (target?.valid) {
+          live.current.onConnect(gesture.from, target.id)
+        } else {
+          const source = live.current.positions.get(gesture.from)
+          if (source) {
+            setLinkFade({
+              d: edgePath(
+                { x: source.x + source.width, y: source.y + source.height / 2 },
+                point,
+              ),
+            })
           }
         }
-        const targetNode = currentPlan.nodes.find(node => node.id === target)
-        // A trigger is an entry point, so it can never be the far end of an edge.
-        if (target && targetNode && target !== gesture.from && targetNode.type !== 'trigger') {
-          connect(gesture.from, target)
-        }
+        setLinkHover(null)
       }
       setGesture(null)
       setLinkAt(null)
@@ -371,13 +555,17 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
-  }, [gesture, toGraphPoint, rememberManualPan, scheduleRefit])
+  }, [gesture, toGraphPoint, rememberManualPan, scheduleRefit, setInstant, linkTargetAt, releasePan, viewport])
 
   function beginPan(event: React.PointerEvent<SVGSVGElement>) {
     if (event.button !== 0) return
     setSelectedEdge(null)
     onDeselect()
-    setGesture({ kind: 'pan', from: { x: event.clientX, y: event.clientY }, origin: { x: view.x, y: view.y } })
+    // A pointer going down catches the camera mid-flight at its on-screen spot.
+    cancelSpring()
+    const current = getView()
+    panTrail.current = [{ t: event.timeStamp, x: event.clientX, y: event.clientY }]
+    setGesture({ kind: 'pan', from: { x: event.clientX, y: event.clientY }, origin: { x: current.x, y: current.y } })
   }
 
   function beginNodeDrag(event: React.PointerEvent, nodeId: string) {
@@ -385,21 +573,36 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     event.stopPropagation()
     onSelect(nodeId)
     if (!editable) return
+    cancelSpring()
     const position = positions.get(nodeId)
     if (!position) return
     const point = toGraphPoint(event)
-    setGesture({ kind: 'node', nodeId, grab: { x: point.x - position.x, y: point.y - position.y } })
+    setGesture({
+      kind: 'node-pending',
+      nodeId,
+      down: { x: event.clientX, y: event.clientY },
+      grab: { x: point.x - position.x, y: point.y - position.y },
+    })
   }
 
   function beginLink(event: React.PointerEvent, nodeId: string) {
     if (event.button !== 0 || !editable) return
     event.stopPropagation()
+    cancelSpring()
     setLinkAt(toGraphPoint(event))
     setGesture({ kind: 'link', from: nodeId })
   }
 
   const linking = gesture?.kind === 'link' ? gesture : null
-  const linkSource = linking ? positions.get(linking.from) : undefined
+  // Positions as rendered this frame: the dragged node overrides its laid-out
+  // spot so it (and its edges) track the pointer without touching the plan.
+  const renderPositions = React.useMemo(() => {
+    if (!dragPosition) return positions
+    const base = positions.get(dragPosition.nodeId)
+    if (!base) return positions
+    return new Map(positions).set(dragPosition.nodeId, { ...base, x: dragPosition.x, y: dragPosition.y })
+  }, [positions, dragPosition])
+  const linkSource = linking ? renderPositions.get(linking.from) : undefined
 
   return <div className="graph-canvas-scroll">
     {/* Adding a node is a canvas act, so it lives on the canvas — reachable
@@ -416,7 +619,7 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
     </div>
     <svg
       ref={svgRef}
-      className={`graph-canvas${gesture ? ` grabbing-${gesture.kind}` : ''}`}
+      className={`graph-canvas${gesture && gesture.kind !== 'node-pending' ? ` grabbing-${gesture.kind}` : ''}`}
       onPointerDown={beginPan}
       aria-label={`${job.title} workflow graph`}
     >
@@ -427,8 +630,8 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
       </defs>
       <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
         {plan.edges.map(edge => {
-          const source = positions.get(edge.from)
-          const target = positions.get(edge.to)
+          const source = renderPositions.get(edge.from)
+          const target = renderPositions.get(edge.to)
           if (!source || !target) return null
           const key = `${edge.from}:${edge.to}`
           const from = { x: source.x + source.width, y: source.y + source.height / 2 }
@@ -476,6 +679,14 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
           )}
         />}
 
+        {/* An invalid drop fades the pending edge out over --t-fast instead of
+            cutting it (opacity/transition reference tokens, not literals). */}
+        {linkFade && <path
+          className="graph-edge graph-edge-pending"
+          d={linkFade.d}
+          style={{ opacity: 0, transition: 'opacity var(--t-fast) var(--ease)' }}
+        />}
+
         {layout.nodes.map(position => {
           const definition = plan.nodes.find(node => node.id === position.id)
           if (!definition) return null
@@ -501,10 +712,19 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
               ? `⚡ scripts/${definition.command ?? ''}`
               : `${definition.output_kind}${binding}${agent ? ` · ${agent.name}` : ''}`
           const scriptResult = script ? lastOutputLine(state?.output) : null
+          const placed = renderPositions.get(definition.id) ?? position
+          const grabbing = dragPosition?.nodeId === definition.id
+          const linkHint = linkHover?.id === definition.id
+            ? (linkHover.valid ? ' link-target' : ' link-invalid')
+            : ''
           return <g
             key={definition.id}
-            className={`graph-node st-${status}${definition.id === selectedId ? ' selected' : ''}${trigger ? ' is-trigger' : ''}${script ? ' is-script' : ''}${editable ? ' draggable' : ''}`}
-            transform={`translate(${position.x} ${position.y})`}
+            className={`graph-node st-${status}${definition.id === selectedId ? ' selected' : ''}${trigger ? ' is-trigger' : ''}${script ? ' is-script' : ''}${editable ? ' draggable' : ''}${grabbing ? ' grabbing' : ''}${linkHint}`}
+            /* While grabbed, the .grabbing press-scale owns the CSS transform, so
+               the position rides on the (separate, composable) translate property;
+               otherwise the transform attribute lets programmatic moves tween. */
+            transform={grabbing ? undefined : `translate(${placed.x} ${placed.y})`}
+            style={grabbing ? { translate: `${placed.x}px ${placed.y}px` } : undefined}
             role="button"
             tabIndex={0}
             aria-label={`${definition.name}, ${statusLabel(status)}`}

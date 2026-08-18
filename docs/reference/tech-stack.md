@@ -122,5 +122,4 @@ apps/web/     React/Vite PWA frontend
 docs/         Documentation (this hub — see docs/README.md)
 scripts/      Ops + doc-generation scripts (gen_docs.py)
 infra/        Deployment infra (tailscale, tunnel config)
-templates/    Project scaffolding templates
 ```

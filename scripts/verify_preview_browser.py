@@ -360,12 +360,16 @@ def main() -> None:
                         body={"password": "preview-browser-password"},
                     )["token"]
                 )
+                root_id = str(
+                    _request(f"{base_url}/api/fs/dirs", token=token)["root_id"]
+                )
                 _request(
                     f"{base_url}/api/projects/link",
                     body={
                         "name": "Astro Preview",
                         "path": str(project),
                         "slug": "astro-preview",
+                        "root_id": root_id,
                     },
                     token=token,
                 )

@@ -1,5 +1,6 @@
 import React from 'react'
-import { useMasterState } from '../../master/MasterStateProvider'
+import { masterConnectionLabel, useMasterState } from '../../master/MasterStateProvider'
+import { afterExitAnimation } from '../ui/exitAnimation'
 import { MasterComposer } from './MasterComposer'
 import { MasterConversation } from './MasterConversation'
 import { MasterPendingFocus } from './MasterTargetPicker'
@@ -114,12 +115,38 @@ export function MasterPopup({
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const dialogRef = React.useRef<HTMLElement>(null)
   const wasOpenRef = React.useRef(false)
+  // The panel stays mounted one beat past popup.open=false so it can leave the
+  // way it came in (audit C4): .is-exiting until modal-out ends, then unmount.
+  const [renderPanel, setRenderPanel] = React.useState(popup.open)
+  const [closing, setClosing] = React.useState(false)
   const visible = enabled && available
   const clearance = useComposerClearance(visible && !popup.open, triggerRef)
 
   React.useEffect(() => {
     if (!visible && popup.open) closePopup()
   }, [closePopup, popup.open, visible])
+
+  React.useEffect(() => {
+    if (popup.open) {
+      setClosing(false)
+      setRenderPanel(true)
+      return
+    }
+    if (!renderPanel) return
+    setClosing(true)
+    return afterExitAnimation(dialogRef.current, () => {
+      setClosing(false)
+      setRenderPanel(false)
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false
+        // The trigger only re-mounts with this render - read the ref after commit.
+        window.requestAnimationFrame(() => {
+          const trigger = triggerRef.current
+          if (trigger?.isConnected) trigger.focus()
+        })
+      }
+    })
+  }, [popup.open, renderPanel])
 
   React.useEffect(() => {
     if (!visible) return
@@ -138,14 +165,7 @@ export function MasterPopup({
   }, [togglePopup, visible])
 
   React.useEffect(() => {
-    if (!popup.open) {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false
-        const trigger = triggerRef.current
-        if (trigger?.isConnected) window.requestAnimationFrame(() => trigger.focus())
-      }
-      return
-    }
+    if (!popup.open) return
     wasOpenRef.current = true
     const frame = window.requestAnimationFrame(() => {
       const textarea = dialogRef.current?.querySelector<HTMLElement>(
@@ -209,7 +229,7 @@ export function MasterPopup({
       className={`master-popup-root corner-${popup.preferredCorner} ${popup.open ? 'is-open' : 'is-resting'}`}
       style={{ ['--master-popup-clearance']: `${clearance}px` } as React.CSSProperties}
     >
-      {!popup.open && (
+      {!renderPanel && (
         <button
           ref={triggerRef}
           type="button"
@@ -228,7 +248,7 @@ export function MasterPopup({
           )}
         </button>
       )}
-      {popup.open && (
+      {renderPanel && (
         <>
           <button
             type="button"
@@ -238,7 +258,7 @@ export function MasterPopup({
           />
           <section
             ref={dialogRef}
-            className="master-popup"
+            className={`master-popup${closing ? ' is-exiting' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="master-popup-title"
@@ -252,7 +272,7 @@ export function MasterPopup({
                   <strong id="master-popup-title">Master</strong>
                   <strong className="master-popup-project">{contextPrimary}</strong>
                   <small className="master-popup-context">{contextSecondary}</small>
-                  <small>{connection.state === 'connected' ? 'Live' : 'Reconnecting'}</small>
+                  <small>{masterConnectionLabel(connection.state)}</small>
                   <MasterPendingFocus />
                 </span>
               </div>

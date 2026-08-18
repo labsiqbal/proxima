@@ -4,14 +4,16 @@ import { MasterConversation, MasterEmpty } from '../components/master/MasterConv
 import { MasterComposer } from '../components/master/MasterComposer'
 import { MasterWorkPanel } from '../components/master/MasterWorkPanel'
 import { MasterFocusPicker, MasterHistoryPicker } from '../components/master/MasterTargetPicker'
-import { useMasterState } from '../master/MasterStateProvider'
+import { masterConnectionLabel, useMasterState } from '../master/MasterStateProvider'
 
 export { MasterEmpty }
 
-const formatBudget = (seconds: number) =>
+export const formatBudget = (seconds: number) =>
   seconds >= 3600
     ? `${Math.round(seconds / 3600)}h`
-    : `${Math.round(seconds / 60)}m`
+    : seconds >= 60
+      ? `${Math.round(seconds / 60)}m`
+      : '<1m'
 
 /** Container slug for attach and @ mentions. This never changes Master Focus. */
 export function resolveMasterProjectSlug(
@@ -23,16 +25,6 @@ export function resolveMasterProjectSlug(
     job.project_slug && ['running', 'queued', 'review'].includes(job.desk_status),
   )
   return fromTask?.project_slug || undefined
-}
-
-function connectionLabel(state: ReturnType<typeof useMasterState>['connection']['state']) {
-  return {
-    'feature-off': 'Master is off',
-    connecting: 'Connecting',
-    connected: 'Live',
-    retrying: 'Reconnecting',
-    disconnected: 'Disconnected',
-  }[state]
 }
 
 export function MasterScreen({
@@ -55,7 +47,8 @@ export function MasterScreen({
   const state = useMasterState()
   const { desk, loading, connection, actions } = state
   const setHomeActive = actions.setHomeActive
-  const [settingBusy, setSettingBusy] = React.useState(false)
+  const [runnerBusy, setRunnerBusy] = React.useState(false)
+  const [unattendedBusy, setUnattendedBusy] = React.useState(false)
 
   React.useEffect(() => {
     setHomeActive(active)
@@ -94,16 +87,18 @@ export function MasterScreen({
 
   if (!active) return null
 
-  const updateSettings = async (settings: Parameters<typeof actions.updateSettings>[0]) => {
-    if (settingBusy) return
-    setSettingBusy(true)
+  const updateSettings = async (
+    settings: Parameters<typeof actions.updateSettings>[0],
+    setBusy: (busy: boolean) => void,
+  ) => {
+    setBusy(true)
     actions.clearError()
     try {
       await actions.updateSettings(settings)
     } catch {
       // Provider-owned error surfaces retain the actionable API message.
     } finally {
-      setSettingBusy(false)
+      setBusy(false)
     }
   }
 
@@ -188,7 +183,7 @@ export function MasterScreen({
             aria-live="polite"
           >
             <i aria-hidden="true" />
-            {connectionLabel(connection.state)}
+            {masterConnectionLabel(connection.state)}
           </span>
           <button
             type="button"
@@ -196,7 +191,7 @@ export function MasterScreen({
             disabled={masterBusy}
             onClick={() => actions.seedDraft('Delegate a new Task: ')}
           >
-            New Task
+            Draft a task delegation
           </button>
           <label className="master-runner-label">
             <span className="sr-only">Backing runner</span>
@@ -204,9 +199,9 @@ export function MasterScreen({
               className="ui-select"
               name="master-backing-runner"
               value={desk.backing_runner}
-              disabled={settingBusy || masterBusy}
+              disabled={runnerBusy || masterBusy}
               aria-label="Backing runner"
-              onChange={event => void updateSettings({ runner_id: event.target.value })}
+              onChange={event => void updateSettings({ runner_id: event.target.value }, setRunnerBusy)}
             >
               {!selectedRunnerEligible && (
                 <option value={desk.backing_runner} disabled>
@@ -228,11 +223,11 @@ export function MasterScreen({
             type="button"
             className={`toggle-pill ${desk.unattended ? 'on' : ''}`}
             aria-pressed={desk.unattended}
-            disabled={settingBusy}
-            onClick={() => void updateSettings({ unattended: !desk.unattended })}
+            disabled={unattendedBusy}
+            onClick={() => void updateSettings({ unattended: !desk.unattended }, setUnattendedBusy)}
           >
             <span className="toggle-knob" aria-hidden="true" />
-            {settingBusy
+            {unattendedBusy
               ? 'Saving...'
               : desk.unattended
                 ? 'Unattended on'
@@ -294,7 +289,7 @@ export function MasterScreen({
             </strong>
             <span>
               {connection.error
-                || 'Existing durable state is still shown. No polling fallback is running.'}
+                || 'What you see is the last saved state. It will catch up once the connection is back, or refresh it yourself.'}
             </span>
             <button
               type="button"

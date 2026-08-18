@@ -53,4 +53,15 @@ describe('RunModal manual intake', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Source.*complete http/i)
     expect(onRun).not.toHaveBeenCalled()
   })
+
+  it('keeps a failed run error inside the modal (the single surface)', async () => {
+    const user = userEvent.setup()
+    const onRun = vi.fn().mockRejectedValue(new Error('Plan start refused'))
+    render(<RunModal title="Campaign" inputs={[]} onCancel={vi.fn()} onRun={onRun} />)
+
+    await user.click(screen.getByRole('button', { name: 'Run workflow' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Plan start refused')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
 })

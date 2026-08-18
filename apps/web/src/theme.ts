@@ -3,10 +3,11 @@
 // overrides); the font is applied by overriding the --font-sans variable.
 // Both are persisted to localStorage and re-applied at boot (see main.tsx).
 
-export type ThemeKey = 'light' | 'dark' | 'ocean' | 'violet' | 'sunset' | 'forest'
+export type ThemeKey = 'system' | 'light' | 'dark' | 'ocean' | 'violet' | 'sunset' | 'forest'
 export type FontKey = 'inter' | 'poppins' | 'nunito' | 'merriweather' | 'playfair' | 'robotoslab' | 'jetbrains' | 'oswald' | 'caveat' | 'lobster'
 
 export const THEMES: { key: ThemeKey; label: string; accent: string; surface: string }[] = [
+  { key: 'system', label: 'System', accent: '#4f8cff', surface: '#0d1117' },
   { key: 'light', label: 'Light', accent: '#0053fd', surface: '#fbfcfe' },
   { key: 'dark', label: 'Dark', accent: '#4f8cff', surface: '#0d1117' },
   { key: 'ocean', label: 'Ocean', accent: '#0e7490', surface: '#f5fbfd' },
@@ -41,8 +42,9 @@ const FONT_LS = 'proxima.font'
 const SIZE_LS = 'proxima.fontSize'
 
 // Defaults for a fresh install / new browser (no stored preference yet):
-// Sunset theme + Inter font + 14px. Users who already picked keep theirs.
-export const DEFAULT_THEME: ThemeKey = 'sunset'
+// Dark theme (the owner's Cursor/Orca-dark target) + Inter font + 14px.
+// Users who already picked keep theirs.
+export const DEFAULT_THEME: ThemeKey = 'dark'
 export const DEFAULT_FONT: FontKey = 'inter'
 export const DEFAULT_FONT_SIZE_PX = 14
 
@@ -57,8 +59,25 @@ export function getFont(): FontKey {
 }
 
 export function applyTheme(key: ThemeKey) {
-  document.documentElement.setAttribute('data-theme', key)
+  // 'system' resolves through the OS preference at apply time; the stored
+  // preference stays 'system' so the listener below keeps it live.
+  const resolved = key === 'system' ? resolveSystemTheme() : key
+  document.documentElement.setAttribute('data-theme', resolved)
   localStorage.setItem(THEME_LS, key)
+}
+
+const canMatchMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+
+export function resolveSystemTheme(): Exclude<ThemeKey, 'system'> {
+  if (canMatchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark'
+  return 'light'
+}
+
+// Follow OS appearance changes while the stored preference is 'system'.
+if (canMatchMedia) {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (getTheme() === 'system') applyTheme('system')
+  })
 }
 
 export function applyFont(key: FontKey) {

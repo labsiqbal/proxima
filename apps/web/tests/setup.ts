@@ -1,4 +1,9 @@
 import '@testing-library/jest-dom/vitest'
+import { configure } from '@testing-library/react'
+
+// Low-end hardware (i5-7200U class) makes the default 1s async-util timeout flaky
+// under full-suite parallel load (observed: GraphScreen.editorAutosave, 2026-08-17).
+configure({ asyncUtilTimeout: 5000 })
 
 // Keep tests deterministic and avoid Node's experimental file-backed localStorage.
 const values = new Map<string, string>()

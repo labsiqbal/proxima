@@ -155,12 +155,16 @@ def main() -> None:
                 )
                 projects = _request(f"{base_url}/api/projects", token=token)
                 if not projects.get("projects"):
+                    root_id = str(
+                        _request(f"{base_url}/api/fs/dirs", token=token)["root_id"]
+                    )
                     _request(
                         f"{base_url}/api/projects/link",
                         body={
                             "name": "Candidate",
                             "path": str(container),
                             "slug": "candidate-browser",
+                            "root_id": root_id,
                         },
                         token=token,
                     )

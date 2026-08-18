@@ -682,20 +682,31 @@ def register(app, deps):
             project,
         )
         if recovery.active or recovery.unresolved:
-            message = (
-                "Project processes are still active; stop them before retrying."
-                if recovery.active
-                else "Project process ownership could not be verified; retry is blocked."
-            )
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "message": message,
-                    "active_processes": recovery.active,
-                    "unresolved_processes": recovery.unresolved,
-                    "migration": before,
-                },
-            )
+            stale = [dict(item) for item in recovery.stale_records]
+            if recovery.active:
+                message = (
+                    "Project processes are still active; stop them before retrying."
+                )
+            elif stale and len(stale) == recovery.unresolved:
+                # Only proven-dead records block the retry: name the discard
+                # action instead of sending the owner after dead processes.
+                message = (
+                    "Only stale process records block the retry; their "
+                    "processes are proven dead - discard them, then retry."
+                )
+            else:
+                message = (
+                    "Project process ownership could not be verified; retry is blocked."
+                )
+            detail = {
+                "message": message,
+                "active_processes": recovery.active,
+                "unresolved_processes": recovery.unresolved,
+                "migration": before,
+            }
+            if stale:
+                detail["stale_records"] = stale
+            raise HTTPException(status_code=409, detail=detail)
         if not container_registry.migrate_container_ops(db(), project):
             after = container_registry.inspect_ops_migration(db(), project)
             raise HTTPException(
@@ -761,6 +772,42 @@ def register(app, deps):
             (user["id"], slug),
         )
         return {"ok": True, "slug": slug}
+
+    @app.post("/api/projects/{slug}/activity-guardians/discard")
+    def discard_stale_activity_guardians(
+        slug: str, user: dict[str, Any] = Depends(current_user)
+    ):
+        """Owner-invoked recovery for the guardian-record deadlock (audit G1).
+
+        A leftover guardian record with a proven-dead owner AND sentinel still
+        fails closed on its own (a dead sentinel cannot prove no reparented
+        writer survived, ADR-0038), which deadlocked project delete and
+        Ops-migration retry forever. This endpoint is the owner's explicit
+        discard: only proven-dead records are unlinked, each with an audit
+        entry; live or merely unverifiable records stay and keep blocking.
+        """
+        project = visible_project(slug, user)
+        with container_registry.container_mutation_lock(db(), project):
+            discarded = container_registry.discard_stale_guardian_records(
+                db(),
+                project,
+            )
+            for item in discarded:
+                db().execute(
+                    "INSERT INTO audit_log(actor_user_id, action, target_type, target_id, metadata) "
+                    "VALUES (?, 'container.activity_guardian.discard', 'project', ?, ?)",
+                    (user["id"], slug, json.dumps(item)),
+                )
+            recovery = container_registry.recover_container_activity_guardians(
+                db(),
+                project,
+            )
+        return {
+            "discarded": discarded,
+            "active_processes": recovery.active,
+            "unresolved_processes": recovery.unresolved,
+            "stale_records": [dict(item) for item in recovery.stale_records],
+        }
 
     # ── Work-container areas (Phase-1 slice 1, T1): code areas + ops area ──
 

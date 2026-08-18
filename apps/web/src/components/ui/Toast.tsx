@@ -16,14 +16,27 @@ export function ToastCard(props: {
   dismissLabel: string
   onDismiss: () => void
   children?: React.ReactNode
+  /** Set while the exit animation (toast-out) runs; the region unmounts after animationend. */
+  exiting?: boolean
+  rootRef?: React.Ref<HTMLDivElement>
+  /** Auto-dismiss pause/resume hooks (hover or keyboard focus pauses the timer). */
+  onPointerEnter?: () => void
+  onPointerLeave?: () => void
+  onFocus?: () => void
+  onBlur?: () => void
 }) {
   const priority = props.priority ?? 'polite'
   return (
     <div
-      className={`toast ${props.tone}`}
+      ref={props.rootRef}
+      className={`toast ${props.tone}${props.exiting ? ' is-exiting' : ''}`}
       role={priority === 'assertive' ? 'alert' : 'status'}
       aria-live={priority}
       aria-atomic="true"
+      onPointerEnter={props.onPointerEnter}
+      onPointerLeave={props.onPointerLeave}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
     >
       <div className="toast-content">
         <strong>{props.title}</strong>

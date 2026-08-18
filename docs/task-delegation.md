@@ -111,9 +111,7 @@ re-enters the idempotent graph dispatcher when a process stopped after the job b
 `running` but before a node run was committed. Existing node claims are reused, and
 an all-trigger graph is finalized when no work remains.
 
-Feature-off startup does not instantiate the Master supervisor or projection
-service and does not claim Master-owned rows. Enabling the flag later reuses the
-same committed Tasks and dependency edges. A preserved legacy queued worker run is
+A preserved legacy queued worker run is
 claimed only after its full Master scope and dependency readiness are revalidated,
 and its Task is promoted to running in the same transaction as the run claim.
 

@@ -115,26 +115,6 @@ def test_master_desk_creates_hidden_system_identity(tmp_path: Path, monkeypatch)
     )
 
 
-def test_alpha_route_alias_reads_the_same_master_records(tmp_path: Path):
-    app, client = _client(tmp_path)
-    master = client.get("/api/master/desk")
-    legacy = client.get("/api/alpha/desk")
-
-    assert master.status_code == legacy.status_code == 200
-    assert master.json()["session"]["id"] == legacy.json()["session"]["id"]
-    assert master.json()["session"]["mode"] == "master"
-    assert legacy.json()["session"]["mode"] == "alpha"
-    assert master.json()["jobs"] == legacy.json()["jobs"]
-    assert "master_run" in master.json()
-    assert "alpha_run" in legacy.json()
-    assert (
-        app.state.db.execute(
-            "SELECT COUNT(*) FROM sessions WHERE mode = 'master'"
-        ).fetchone()[0]
-        == 1
-    )
-
-
 def test_master_message_acceptance_returns_canonical_durable_message(
     tmp_path: Path, monkeypatch
 ):

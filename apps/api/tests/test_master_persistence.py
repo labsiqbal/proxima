@@ -440,22 +440,11 @@ def test_current_alpha_database_migrates_in_place_through_master_and_alias_api(
     ] == ["origin_master_session_id", "status", "created_at"]
 
     master = client.get("/api/master/desk")
-    legacy = client.get("/api/alpha/desk")
-    assert master.status_code == legacy.status_code == 200
-    assert (
-        master.json()["session"]["id"]
-        == legacy.json()["session"]["id"]
-        == ids["session_id"]
-    )
+    assert master.status_code == 200
+    assert master.json()["session"]["id"] == ids["session_id"]
     assert master.json()["session"]["mode"] == "master"
-    assert legacy.json()["session"]["mode"] == "alpha"
-    assert (
-        master.json()["jobs"][0]["id"]
-        == legacy.json()["jobs"][0]["id"]
-        == ids["job_id"]
-    )
+    assert master.json()["jobs"][0]["id"] == ids["job_id"]
     assert master.json()["jobs"][0]["origin_master_session_id"] == ids["session_id"]
-    assert legacy.json()["jobs"][0]["alpha_session_id"] == ids["session_id"]
     assert master.json()["budgets"]["budget_turns"] == 17
     assert master.json()["checkpoints"][0]["id"] == ids["checkpoint_id"]
     messages = client.get(f"/api/sessions/{ids['session_id']}/messages")

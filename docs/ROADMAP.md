@@ -25,9 +25,12 @@ five pillars. If a feature doesn't strengthen one of these, it doesn't ship.
 
 ## Shipped (foundation)
 
-Single-user cockpit · full-power Chat with approvals and turn restore · **Alpha
-orchestration desk** with three worker slots, checkpoints, budgets, and optional
-unattended starts · global **Attention** inbox · multi-agent brainstorm / debate +
+Single-user cockpit · full-power Chat with approvals and turn restore · **Master
+orchestration desk** (renamed from Alpha) with three worker slots, checkpoints,
+budgets, and optional
+unattended starts · global **Attention** inbox · **Inbox** destination for
+notifications (#157/#158) · `/video` generation command (#148) · multi-agent
+brainstorm / debate +
 validate sidecar · workflows, jobs, and cron schedules · reviewable workflow
 graphs · in-browser Terminal and Preview · Artifacts as a navigable destination (the produced-work gallery) · projects and linked folders ·
 agent profiles with ready/not-ready runner status · Claude Code, Codex, Grok,
@@ -35,7 +38,7 @@ Hermes, and Pi runners · wiki + graph · Design Studio · themes and PWA · dai
 integrity-checked DB backup.
 
 **Phase 1 complete (slices 1-12):** single workspace around the flow (Chat or
-Alpha → Tasks → Recipes, tools on a right rail) · project work containers (code
+Master → Tasks → Workflows, tools on a right rail) · project work containers (code
 areas + ops area) · run-first plans with per-job targets · repo jobs in isolated
 worktrees with in-app diff review + local merge · turn-timeout auto-continuation ·
 deterministic script nodes with hash-bound trust · durable deliverable registry (the Artifacts Deliverables tab since #139/#144)
@@ -49,7 +52,7 @@ continuing).
 **Current product layer:** first-class `/masterplan` intake · official Grok Build
 CLI over native ACP · a full-width artifact viewer with rendered Mermaid and
 editable Excalidraw conversion (its review pins and chat feedback handoff were
-removed in #148) · replayable core tour and feature-aware Help chapters.
+removed in #148) · replayable core tour and Help chapters.
 
 ---
 
@@ -65,11 +68,6 @@ removed in #148) · replayable core tour and feature-aware Help chapters.
   finishes or needs approval, so you can leave and get pinged. *(Cockpit)*
 - **In-app Tailscale onboarding** — guided "serve + scan QR" for phone access.
   *(Self-hosted)*
-- **Relocate a project folder** — change a project's linked path from settings
-  (reuse the onboarding folder-picker) when you move/rename its folder on disk;
-  history stays since it's keyed by project id and Proxima reads the folder live —
-  only the stored path is stale. Bonus: detect a project whose folder has gone
-  missing and offer to re-point it instead of breaking silently. *(Cockpit, Self-hosted)*
 
 ## Next — the orchestration layer (the real differentiator)
 

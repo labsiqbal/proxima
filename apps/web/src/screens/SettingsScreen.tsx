@@ -25,8 +25,10 @@ import {
   savePermissionSettings,
   getRunSettings,
   saveRunSettings,
+  type RunSettings,
   getSatpamSettings,
   saveSatpamSettings,
+  type SatpamSettings,
   getRecommendedTools,
   getSkillRoots,
   saveSkillRoots,
@@ -42,16 +44,17 @@ import { RunnersScreen } from './RunnersScreen'
 import { WikiScreen } from './WikiScreen'
 import { ProjectsScreen } from './ProjectsScreen'
 
-function CollaborationSettingsPanel({ token }: { token: string }) {
+export function CollaborationSettingsPanel({ token }: { token: string }) {
   const [brainstormAgents, setBrainstormAgents] = React.useState<2 | 3>(3)
   const [debateRounds, setDebateRounds] = React.useState<2 | 3 | 4>(2)
   const [busy, setBusy] = React.useState(false)
+  const [loaded, setLoaded] = React.useState(false)
   const [error, setError] = React.useState('')
   React.useEffect(() => {
     let alive = true
     getCollaborationSettings(token).then(r => {
-      if (alive) { setBrainstormAgents(r.brainstorm_agents); setDebateRounds(r.debate_rounds) }
-    }).catch(() => undefined)
+      if (alive) { setBrainstormAgents(r.brainstorm_agents); setDebateRounds(r.debate_rounds); setLoaded(true) }
+    }).catch(err => { if (alive) setError(`Could not load collaboration settings: ${err instanceof Error ? err.message : String(err)}`) })
     return () => { alive = false }
   }, [token])
   const save = async (nextBrainstorm = brainstormAgents, nextDebate = debateRounds) => {
@@ -65,52 +68,78 @@ function CollaborationSettingsPanel({ token }: { token: string }) {
     <p className="muted">Defaults for multi-agent prompt modes. Brainstorm runs agents in parallel; Debate alternates two agents across rounds before synthesis.</p>
     <div className="settings-rows">
       <span className="srow-label">Brainstorm agents</span>
-      <div className="seg sm">{([2, 3] as const).map(n => <button key={n} type="button" className={brainstormAgents === n ? 'active' : ''} disabled={busy} onClick={() => { setBrainstormAgents(n); void save(n, debateRounds) }}>{n}</button>)}</div>
+      <div className="seg sm">{([2, 3] as const).map(n => <button key={n} type="button" className={brainstormAgents === n ? 'active' : ''} disabled={busy || !loaded} onClick={() => { setBrainstormAgents(n); void save(n, debateRounds) }}>{n}</button>)}</div>
       <span className="srow-label">Debate rounds</span>
-      <div className="seg sm">{([2, 3, 4] as const).map(n => <button key={n} type="button" className={debateRounds === n ? 'active' : ''} disabled={busy} onClick={() => { setDebateRounds(n); void save(brainstormAgents, n) }}>{n}</button>)}</div>
+      <div className="seg sm">{([2, 3, 4] as const).map(n => <button key={n} type="button" className={debateRounds === n ? 'active' : ''} disabled={busy || !loaded} onClick={() => { setDebateRounds(n); void save(brainstormAgents, n) }}>{n}</button>)}</div>
     </div>
     {error && <p className="error-text">{error}</p>}
   </div>
 }
 
-const TURN_QUOTA_MINUTES = [10, 15, 20, 30] as const
+/** Round steps (seconds) used to build preset pickers within a range. */
+const PRESET_NICE_STEPS = [15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]
 
-function TurnQuotaPanel({ token }: { token: string }) {
+/**
+ * Preset picker values derived from the backend's min/max: round steps inside
+ * the range (evenly sampled when there are many), always including the current
+ * value even when it sits off the grid.
+ */
+export function settingsPresets(min: number, max: number, current: number, count = 5): number[] {
+  const lo = Math.min(min, max)
+  const hi = Math.max(min, max)
+  const nice = PRESET_NICE_STEPS.filter(v => v >= lo && v <= hi)
+  let grid: number[]
+  if (nice.length > count) {
+    grid = Array.from({ length: count }, (_, i) => nice[Math.round((i * (nice.length - 1)) / (count - 1))])
+  } else if (nice.length >= 2) {
+    grid = nice
+  } else {
+    grid = Array.from({ length: count }, (_, i) => Math.round(lo + ((hi - lo) * i) / (count - 1)))
+  }
+  return [...new Set([...grid, current])].sort((a, b) => a - b)
+}
+
+/** Short label for a preset picker value in seconds. */
+export function settingsPresetLabel(s: number): string {
+  if (s % 3600 === 0) return `${s / 3600}h`
+  if (s % 60 === 0) return `${s / 60}m`
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`
+}
+
+export function TurnQuotaPanel({ token }: { token: string }) {
+  const [settings, setSettings] = React.useState<RunSettings | null>(null)
   const [seconds, setSeconds] = React.useState(900)
-  const [continuationLimit, setContinuationLimit] = React.useState(5)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   React.useEffect(() => {
     let alive = true
     getRunSettings(token).then(r => {
-      if (alive) { setSeconds(r.run_timeout_seconds); setContinuationLimit(r.continuation_limit) }
-    }).catch(() => undefined)
+      if (alive) { setSettings(r); setSeconds(r.run_timeout_seconds) }
+    }).catch(err => { if (alive) setError(`Could not load turn quota: ${err instanceof Error ? err.message : String(err)}`) })
     return () => { alive = false }
   }, [token])
   const save = async (nextSeconds: number) => {
     setBusy(true); setError('')
     try {
       const r = await saveRunSettings(token, nextSeconds)
-      setSeconds(r.run_timeout_seconds); setContinuationLimit(r.continuation_limit)
+      setSeconds(r.run_timeout_seconds)
     } catch (err) { setError(String(err)) } finally { setBusy(false) }
   }
-  return <div className="panel"><div className="panel-head"><h3>Turn quota</h3><span>{Math.round(seconds / 60)} min per turn</span></div>
+  const continuationLimit = settings?.continuation_limit ?? 0
+  const presets = settings ? settingsPresets(settings.min_seconds, settings.max_seconds, seconds) : []
+  return <div className="panel"><div className="panel-head"><h3>Turn quota</h3><span>{settings ? `${Math.round(seconds / 60)} min per turn` : 'loading'}</span></div>
     <p className="muted">How long one agent turn may run before it is cut off. A job turn that hits the quota automatically continues from where it stopped (same session and files), up to {continuationLimit} times - then the job stops for your review.</p>
+    <p className="muted">The continuation limit is fixed at startup via the <code>PROXIMA_RUN_CONTINUATION_LIMIT</code> environment variable.</p>
     <div className="settings-rows">
       <span className="srow-label">Per-turn limit</span>
-      <div className="seg sm">{TURN_QUOTA_MINUTES.map(m => <button key={m} type="button" className={seconds === m * 60 ? 'active' : ''} disabled={busy} onClick={() => { setSeconds(m * 60); void save(m * 60) }}>{m}m</button>)}</div>
+      <div className="seg sm">{presets.map(s => <button key={s} type="button" className={seconds === s ? 'active' : ''} disabled={busy || !settings} onClick={() => { setSeconds(s); void save(s) }}>{settingsPresetLabel(s)}</button>)}</div>
     </div>
     {error && <p className="error-text">{error}</p>}
   </div>
 }
 
-// Satpam supervision thresholds (slice 12, T10 #5): N no-progress turns before
-// the watchdog acts, and how often it sweeps. Conservative defaults; the
-// choices are deliberately coarse — supervision tuning is not a science fair.
-const SATPAM_TURNS = [1, 2, 3, 5] as const
-const SATPAM_CADENCE = [30, 60, 120, 300] as const
-
-function SatpamPanel({ token }: { token: string }) {
+export function SatpamPanel({ token }: { token: string }) {
+  const [settings, setSettings] = React.useState<SatpamSettings | null>(null)
   const [stallTurns, setStallTurns] = React.useState(2)
   const [checkSeconds, setCheckSeconds] = React.useState(60)
   const [busy, setBusy] = React.useState(false)
@@ -118,8 +147,8 @@ function SatpamPanel({ token }: { token: string }) {
   React.useEffect(() => {
     let alive = true
     getSatpamSettings(token).then(r => {
-      if (alive) { setStallTurns(r.stall_turns); setCheckSeconds(r.check_seconds) }
-    }).catch(() => undefined)
+      if (alive) { setSettings(r); setStallTurns(r.stall_turns); setCheckSeconds(r.check_seconds) }
+    }).catch(err => { if (alive) setError(`Could not load watchdog settings: ${err instanceof Error ? err.message : String(err)}`) })
     return () => { alive = false }
   }, [token])
   const save = async (nextTurns: number, nextSeconds: number) => {
@@ -129,15 +158,17 @@ function SatpamPanel({ token }: { token: string }) {
       setStallTurns(r.stall_turns); setCheckSeconds(r.check_seconds)
     } catch (err) { setError(String(err)) } finally { setBusy(false) }
   }
+  const turnPresets = settings ? settingsPresets(settings.min_stall_turns, settings.max_stall_turns, stallTurns) : []
+  const cadencePresets = settings ? settingsPresets(settings.min_check_seconds, settings.max_check_seconds, checkSeconds) : []
   return <div className="panel"><div className="panel-head"><h3>Watchdog</h3><span>satpam</span></div>
     <p className="muted">A background watchdog checks every running job's continuation turns for real progress (repo changes, non-repeating output). A stuck job gets one corrective nudge, then a clean restart — automatic only for non-repo work; restarting a repo job always asks you first. Every action shows in the task's log.</p>
     <div className="settings-rows">
       <span className="srow-label">Act after</span>
-      <div className="seg sm">{SATPAM_TURNS.map(n => <button key={n} type="button" className={stallTurns === n ? 'active' : ''} disabled={busy} onClick={() => { setStallTurns(n); void save(n, checkSeconds) }}>{n} turn{n > 1 ? 's' : ''}</button>)}</div>
+      <div className="seg sm">{turnPresets.map(n => <button key={n} type="button" className={stallTurns === n ? 'active' : ''} disabled={busy || !settings} onClick={() => { setStallTurns(n); void save(n, checkSeconds) }}>{n} turn{n > 1 ? 's' : ''}</button>)}</div>
     </div>
     <div className="settings-rows">
       <span className="srow-label">Check every</span>
-      <div className="seg sm">{SATPAM_CADENCE.map(s => <button key={s} type="button" className={checkSeconds === s ? 'active' : ''} disabled={busy} onClick={() => { setCheckSeconds(s); void save(stallTurns, s) }}>{s < 60 ? `${s}s` : `${s / 60}m`}</button>)}</div>
+      <div className="seg sm">{cadencePresets.map(s => <button key={s} type="button" className={checkSeconds === s ? 'active' : ''} disabled={busy || !settings} onClick={() => { setCheckSeconds(s); void save(stallTurns, s) }}>{settingsPresetLabel(s)}</button>)}</div>
     </div>
     {error && <p className="error-text">{error}</p>}
   </div>
@@ -145,11 +176,13 @@ function SatpamPanel({ token }: { token: string }) {
 
 function RecommendedToolsPanel({ token }: { token: string }) {
   const [tools, setTools] = React.useState<RecommendedTool[]>([])
+  const [error, setError] = React.useState('')
   React.useEffect(() => {
     let alive = true
-    getRecommendedTools(token).then(r => { if (alive) setTools(r.tools) }).catch(() => undefined)
+    getRecommendedTools(token).then(r => { if (alive) setTools(r.tools) }).catch(err => { if (alive) setError(`Could not load recommended tools: ${err instanceof Error ? err.message : String(err)}`) })
     return () => { alive = false }
   }, [token])
+  if (error) return <div className="panel"><div className="panel-head"><h3>Recommended tools</h3><span>PATH probe</span></div><p className="error-text">{error}</p></div>
   if (!tools.length) return null
   const present = tools.filter(t => t.present).length
   return <div className="panel">
@@ -166,13 +199,13 @@ function RecommendedToolsPanel({ token }: { token: string }) {
 }
 
 function CustomSkillRootsPanel({ token }: { token: string }) {
-  const [roots, setRoots] = React.useState<string[]>([])
+  const [roots, setRoots] = React.useState<string[] | null>(null)
   const [draft, setDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   React.useEffect(() => {
     let alive = true
-    getSkillRoots(token).then(r => { if (alive) setRoots(r.roots) }).catch(() => undefined)
+    getSkillRoots(token).then(r => { if (alive) setRoots(r.roots) }).catch(err => { if (alive) setError(`Could not load skill roots: ${err instanceof Error ? err.message : String(err)}`) })
     return () => { alive = false }
   }, [token])
   const save = async (next: string[]) => {
@@ -188,40 +221,47 @@ function CustomSkillRootsPanel({ token }: { token: string }) {
   }
   const add = () => {
     const path = draft.trim()
-    if (!path || roots.includes(path)) return
+    if (!path || !roots || roots.includes(path)) return
     setDraft('')
     void save([...roots, path])
   }
-  const remove = (path: string) => void save(roots.filter(r => r !== path))
+  const remove = (path: string) => void save((roots || []).filter(r => r !== path))
   return <div className="panel">
-    <div className="panel-head"><h3>Custom skill roots</h3><span>{roots.length} path{roots.length === 1 ? '' : 's'}</span></div>
+    <div className="panel-head"><h3>Custom skill roots</h3><span>{roots ? `${roots.length} path${roots.length === 1 ? '' : 's'}` : 'loading'}</span></div>
     <p className="muted">Extra absolute directories included in every runner&apos;s skill scan (global, not per-profile). Invalid paths are skipped with a warning on rescan — they never crash detection. Enabled skills become <code>/skill-name</code> commands in Chat.</p>
     <ul className="tools-list">
-      {roots.map(path => <li className="tools-row" key={path}>
+      {(roots || []).map(path => <li className="tools-row" key={path}>
         <code>{path}</code>
-        <button type="button" className="link-button" disabled={busy} onClick={() => remove(path)}>Remove</button>
+        <button type="button" className="link-button" disabled={busy || !roots} onClick={() => remove(path)}>Remove</button>
       </li>)}
-      {!roots.length && <li className="muted">No custom roots yet.</li>}
+      {roots && !roots.length && <li className="muted">No custom roots yet.</li>}
     </ul>
     <div className="settings-rows">
-      <input className="profile-caps-filter" value={draft} onChange={e => setDraft(e.target.value)} placeholder="/absolute/path/to/skills" disabled={busy} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }} />
-      <button type="button" className="ghost-button sm" disabled={busy || !draft.trim()} onClick={add}>Add path</button>
+      <input className="profile-caps-filter" value={draft} onChange={e => setDraft(e.target.value)} placeholder="/absolute/path/to/skills" disabled={busy || !roots} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }} />
+      <button type="button" className="ghost-button sm" disabled={busy || !roots || !draft.trim()} onClick={add}>Add path</button>
     </div>
     {error && <p className="error-text">{error}</p>}
   </div>
 }
 
-function PermissionsPanel({ token }: { token: string }) {
+export function PermissionsPanel({ token }: { token: string }) {
   const [on, setOn] = React.useState(false)
+  const [loaded, setLoaded] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
-  React.useEffect(() => { getPermissionSettings(token).then(r => setOn(r.auto_approve)).catch(() => undefined) }, [token])
+  const [error, setError] = React.useState('')
+  React.useEffect(() => {
+    let alive = true
+    getPermissionSettings(token).then(r => { if (alive) { setOn(r.auto_approve); setLoaded(true) } }).catch(err => { if (alive) setError(`Could not load permission settings: ${err instanceof Error ? err.message : String(err)}`) })
+    return () => { alive = false }
+  }, [token])
   const toggle = async () => {
-    setBusy(true)
-    try { const r = await savePermissionSettings(token, !on); setOn(r.auto_approve) } catch { /* ignore */ } finally { setBusy(false) }
+    setBusy(true); setError('')
+    try { const r = await savePermissionSettings(token, !on); setOn(r.auto_approve) } catch (err) { setError(`Could not save: ${err instanceof Error ? err.message : String(err)}`) } finally { setBusy(false) }
   }
   return <div className="panel"><div className="panel-head"><h3>Agent permissions</h3><span>{on ? 'auto-approve' : 'ask each time'}</span></div>
     <p className="muted">When on, agents run tools (commands, file edits) without asking - no approval cards. Off = you approve each sensitive action. Faster, but removes the safety prompt.</p>
-    <button type="button" className={`toggle-pill ${on ? 'on' : ''}`} onClick={() => void toggle()} disabled={busy} aria-pressed={on} aria-label={on ? 'Auto-approve on' : 'Ask each time'}><span className="toggle-knob" aria-hidden="true" />{busy ? '…' : on ? 'Auto-approve on' : 'Ask each time'}</button>
+    <button type="button" className={`toggle-pill ${on ? 'on' : ''}`} onClick={() => void toggle()} disabled={busy || !loaded} aria-pressed={on} aria-label={on ? 'Auto-approve on' : 'Ask each time'}><span className="toggle-knob" aria-hidden="true" />{busy ? '…' : on ? 'Auto-approve on' : 'Ask each time'}</button>
+    {error && <p className="error-text">{error}</p>}
   </div>
 }
 import { THEMES, FONTS, FONT_SIZE_MIN, FONT_SIZE_MAX, getTheme, getFont, getFontSize, applyTheme, applyFont, applyFontSize, type ThemeKey, type FontKey } from '../theme'
@@ -294,6 +334,26 @@ export const SETTINGS_GROUPS: { id: string; label: string; keys: SettingsSection
 /** Ordered section keys for tests and first-load defaults. */
 export function settingsSectionOrder(): SettingsSectionKey[] {
   return SETTINGS_GROUPS.flatMap(g => g.keys)
+}
+
+// Last-visited section (F10): persisted like other small UI prefs (localStorage,
+// proxima.* keys) so reopening Settings returns to where you left off.
+export const SETTINGS_SECTION_STORAGE_KEY = 'proxima.settingsSection'
+
+export function getLastSettingsSection(): SettingsSectionKey | null {
+  try {
+    const value = localStorage.getItem(SETTINGS_SECTION_STORAGE_KEY)
+    return SETTINGS_SECTIONS.some(s => s.key === value) ? (value as SettingsSectionKey) : null
+  } catch { return null }
+}
+
+export function setLastSettingsSection(section: SettingsSectionKey): void {
+  try { localStorage.setItem(SETTINGS_SECTION_STORAGE_KEY, section) } catch { /* storage may be unavailable */ }
+}
+
+/** Default section when nothing was visited yet: the first menu group (Work setup). */
+export function defaultSettingsSection(): SettingsSectionKey {
+  return SETTINGS_GROUPS[0].keys[0]
 }
 
 export function shouldCloseOpsMigrationForSection(
@@ -597,14 +657,15 @@ function MediaGenerationPanel<T extends MediaGenSettings>({ token, spec }: { tok
     }
   }, [])
 
-  const load = React.useCallback(async () => {
+  /** Reload after save without clobbering the 'Saved.' confirmation. */
+  const load = React.useCallback(async (loadedStatus?: string) => {
     const seq = ++requestSeq.current
     setBusy('load'); setErr('')
     try {
       const c = await spec.load(token)
       if (!mountedRef.current || seq !== requestSeq.current) return
       setCfg(c); setProvider(c.provider || c.defaultProvider || spec.defaultProvider); setBaseUrl(c.baseUrl || ''); setModel(c.model || ''); setApiKey('')
-      setStatus(spec.loadedStatus?.(c) || '')
+      setStatus(loadedStatus ?? (spec.loadedStatus?.(c) || ''))
     } catch (e) { if (mountedRef.current && seq === requestSeq.current) setErr(String(e)) } finally { if (mountedRef.current && seq === requestSeq.current) setBusy(null) }
   }, [token, spec])
   React.useEffect(() => { void load() }, [load])
@@ -620,8 +681,7 @@ function MediaGenerationPanel<T extends MediaGenSettings>({ token, spec }: { tok
     try {
       await spec.save(token, { provider, baseUrl: isHttp ? baseUrl.trim() : null, model: showModel ? model.trim() : null, apiKey: needsKey ? apiKey.trim() || null : null })
       if (!mountedRef.current || seq !== requestSeq.current) return
-      setStatus('Saved.'); setApiKey('')
-      await load()
+      await load('Saved.')
     } catch (e) { if (mountedRef.current && seq === requestSeq.current) setErr(String(e)) } finally { if (mountedRef.current && seq === requestSeq.current) setBusy(null) }
   }
   const test = async () => {
@@ -795,9 +855,9 @@ function HelpToursPanel({ token }: { token: string }) {
   </div>
 }
 
-export function SettingsScreen({ token, user, profiles, projects, activeProject, opsMigrationSlug, onActiveProject, onOpenOpsMigration, onCloseOpsMigration, runners, runnerReadiness, onRefresh, onTokenChange, updateStatus, updateChecking, onCheckUpdates, onOpenUpdate, initialSection = 'account' }: { token: string; user: User; profiles: Profile[]; projects: Project[]; activeProject: Project | null; opsMigrationSlug?: string | null; onActiveProject: (project: Project) => void; onOpenOpsMigration?: (project: Project) => void; onCloseOpsMigration?: () => void; runners: Runner[]; runnerReadiness?: RunnerReadinessMap | null; onRefresh: () => Promise<void>; onTokenChange: (t: string) => void; updateStatus?: UpdateStatus | null; updateChecking?: boolean; onCheckUpdates?: () => void | Promise<void>; onOpenUpdate?: () => void; initialSection?: SettingsSectionKey }) {
-  const [activeSection, setActiveSection] = React.useState<SettingsSectionKey>(initialSection)
-  React.useEffect(() => { setActiveSection(initialSection) }, [initialSection])
+export function SettingsScreen({ token, projects, activeProject, opsMigrationSlug, onActiveProject, onOpenOpsMigration, onCloseOpsMigration, runners, runnerReadiness, onRefresh, onTokenChange, updateStatus, updateChecking, onCheckUpdates, onOpenUpdate, onOpenProfiles, initialSection }: { token: string; user: User; profiles: Profile[]; projects: Project[]; activeProject: Project | null; opsMigrationSlug?: string | null; onActiveProject: (project: Project) => void; onOpenOpsMigration?: (project: Project) => void; onCloseOpsMigration?: () => void; runners: Runner[]; runnerReadiness?: RunnerReadinessMap | null; onRefresh: () => Promise<void>; onTokenChange: (t: string) => void; updateStatus?: UpdateStatus | null; updateChecking?: boolean; onCheckUpdates?: () => void | Promise<void>; onOpenUpdate?: () => void; onOpenProfiles?: () => void; initialSection?: SettingsSectionKey }) {
+  const [activeSection, setActiveSection] = React.useState<SettingsSectionKey>(initialSection ?? getLastSettingsSection() ?? defaultSettingsSection())
+  React.useEffect(() => { if (initialSection) setActiveSection(initialSection) }, [initialSection])
   const [theme, setTheme] = React.useState<ThemeKey>(getTheme())
   const [font, setFont] = React.useState<FontKey>(getFont())
   const [fontSize, setFontSize] = React.useState<number>(getFontSize())
@@ -854,10 +914,10 @@ export function SettingsScreen({ token, user, profiles, projects, activeProject,
     if (shouldCloseOpsMigrationForSection(section, opsMigrationSlug)) {
       onCloseOpsMigration?.()
     }
+    setLastSettingsSection(section)
     setActiveSection(section)
   }
 
-  const accountPanel = <div className="panel"><div className="panel-head"><h3>Account</h3></div><div className="settings-account"><strong>{user.username}</strong><span className="muted">{profiles.length} profile{profiles.length !== 1 ? 's' : ''} · {projects.length} project{projects.length !== 1 ? 's' : ''}</span></div></div>
   const sourceLink = <a className="ghost-button" href="https://github.com/labsiqbal/proxima" target="_blank" rel="noopener noreferrer">Source code · AGPL-3.0</a>
   const updatesPanel = <div className="panel"><div className="panel-head"><h3>Updates</h3><span>releases</span></div>
     <div className="settings-updates">
@@ -888,13 +948,13 @@ export function SettingsScreen({ token, user, profiles, projects, activeProject,
   const goalsPanel = <><div className="panel"><div className="panel-head"><h3>Agent goals</h3><span>/goal loop</span></div><p className="muted">Maximum autonomous iterations before a goal loop stops itself.</p><div className="seg sm">{goalOptions.map(n => <button key={n} className={goalMax === n ? 'active' : ''} onClick={() => { setGoalMaxIter(n); setGoalMax(n) }}>{n}</button>)}</div></div><TurnQuotaPanel token={token} /><SatpamPanel token={token} /><PermissionsPanel token={token} /></>
 
   const content = effectiveSection === 'account'
-    ? <>{accountPanel}<ChangePasswordPanel token={token} onTokenChange={onTokenChange} />{appearancePanel}{notificationsPanel}</>
+    ? <><ChangePasswordPanel token={token} onTokenChange={onTokenChange} />{appearancePanel}{notificationsPanel}</>
     : effectiveSection === 'projects'
       ? <div className="settings-projects"><ProjectsScreen token={token} projects={projects} activeProject={activeProject} opsMigrationSlug={opsMigrationSlug} onActiveProject={onActiveProject} onOpenOpsMigration={onOpenOpsMigration} onCloseOpsMigration={onCloseOpsMigration} onRefresh={onRefresh} /></div>
     : effectiveSection === 'master'
       ? <MasterSettingsPanel token={token} />
     : effectiveSection === 'agents'
-      ? <><RunnersScreen token={token} runners={runners} runnerReadiness={runnerReadiness} onRefresh={onRefresh} /><CustomSkillRootsPanel token={token} /><RecommendedToolsPanel token={token} />{goalsPanel}<CollaborationSettingsPanel token={token} /></>
+      ? <>{onOpenProfiles && <p className="muted">This section holds runner &amp; goal settings. <button type="button" className="link-button" onClick={onOpenProfiles}>Manage agent personas, runners &amp; skills in Agents →</button></p>}<RunnersScreen token={token} runners={runners} runnerReadiness={runnerReadiness} onRefresh={onRefresh} /><CustomSkillRootsPanel token={token} /><RecommendedToolsPanel token={token} />{goalsPanel}<CollaborationSettingsPanel token={token} /></>
       : effectiveSection === 'knowledge'
         ? <WikiScreen token={token} projects={projects} activeProject={activeProject} onActiveProject={onActiveProject} />
         : effectiveSection === 'media'

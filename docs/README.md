@@ -8,8 +8,8 @@ audits — kept for context, not maintained).
 > **One-line what-it-is:** a self-hosted, single-user **control plane for AI
 > agents** - a FastAPI backend + React PWA that drives Claude Code / Codex / Grok /
 > Hermes / Pi over ACP. It ships no model and no credentials of its own; the work it
-> orchestrates (chat → plans of reviewable jobs → recipes, plus designs and
-> archive records) is domain-neutral — code, content, and ops alike.
+> orchestrates (chat → plans of reviewable jobs → workflows, plus designs and
+> artifact records) is domain-neutral — code, content, and ops alike.
 
 **New here?** Start with the **[visual tour](tour.md)** — screenshots of every surface.
 
@@ -38,6 +38,7 @@ Database docs update themselves — see [Keeping docs fresh](#keeping-docs-fresh
 | [runner-conformance.md](runner-conformance.md) | Runner contracts and the fail-closed chat-only Master boundary | by hand |
 | [adding-workflow-node-type.md](adding-workflow-node-type.md) | Extension playbook and invariants for node execution/output contracts | by hand |
 | [reference/feature-map.md](reference/feature-map.md) | Per-feature grid: where the code lives, tables/events touched, relations, status | by hand |
+| [reference/feature-guides.md](reference/feature-guides.md) (+ [general.md](reference/feature-guides/general.md), [design.md](reference/feature-guides/design.md)) | The per-feature quality-bar guides injected into runner preambles | by hand |
 | [product/vision.md](product/vision.md) · [product/core-flows.md](product/core-flows.md) | Product direction + the intended user flows | by hand |
 | [security-boundaries.md](security-boundaries.md) · [prompt-injection-hardening.md](prompt-injection-hardening.md) | Threat model + hardening | by hand |
 | [DESIGN-STUDIO.md](DESIGN-STUDIO.md) | Design Studio: agent contract, scene schema, flag | by hand |
@@ -52,6 +53,7 @@ Database docs update themselves — see [Keeping docs fresh](#keeping-docs-fresh
 | [evidence/inbox-destination/README.md](evidence/inbox-destination/README.md) | Disposable real-browser capture of the Inbox destination and the ephemeral header at desktop and 390px in both themes, plus the dismiss/persistence assertions and the two phone-width sheet bugs it exposed (#157/#158) | by hand (recipe in that README) |
 | [evidence/artifact-toolbar-back/README.md](evidence/artifact-toolbar-back/README.md) | Disposable real-browser before/after for the artifact editor's way back moving to the head of its toolbar, with the app-wide back-placement survey (#159) | by hand (recipe in that README) |
 | [evidence/tool-dock-collapse-and-phone/README.md](evidence/tool-dock-collapse-and-phone/README.md) | Disposable real-browser before/after for the right dock's header collapse control, its removal at phone width, and the Preview tool's duplicate close button, with measured geometry in both themes (#160/#156/#161) | by hand (recipe in that README) |
+| [evidence/dark-status-surfaces/README.md](evidence/dark-status-surfaces/README.md) | Dark-theme danger/warning/success token surfaces captured from a disposable stylesheet harness, no live app or data (#155) | by hand (`harness.html` kept in that folder) |
 
 **Operations & contributing:** [installation.md](installation.md) ·
 [backup.md](backup.md) · [development-tools.md](development-tools.md) ·
@@ -61,6 +63,7 @@ Database docs update themselves — see [Keeping docs fresh](#keeping-docs-fresh
 **Root-level intros (audience-facing):** [../README.md](../README.md) (users) ·
 [../PRODUCT.md](../PRODUCT.md) (product pitch) · [../QUICKSTART.md](../QUICKSTART.md)
 (get running) · [../DESIGN.md](../DESIGN.md) (design language) ·
+[../MAP.md](../MAP.md) (repo map: open-first index, layout, edges) ·
 [../AGENTS.md](../AGENTS.md) (rules for agents working in this repo).
 
 ## 📝 Living logs — current state, not reference
@@ -84,6 +87,17 @@ latest state; don't treat as spec.
 
 Frozen audit/history docs live in the maintainer-local `archive/` folder
 (untracked; maintainer machines only).
+
+These tracked docs are kept for the trail but are **not maintained** — they describe
+a point in time, not current behavior:
+
+| Doc | What it froze |
+| --- | --- |
+| [PRUNE-SPEC.md](PRUNE-SPEC.md) | The executed minimal-prune plan (#123–#142, closed 2026-08-02/03) — historical record of what was removed and why |
+| [ui-flow-status-m2-m8.md](ui-flow-status-m2-m8.md) | M2–M8 UI-flow milestone status mirror (Alpha-era names, pre-rename) |
+| [alpha/STATUS.md](alpha/STATUS.md) | Alpha build status, completed 2026-07-24 — predates the Alpha→Master rename |
+| [pr/alpha-composer-rail-running/](pr/alpha-composer-rail-running/) | PR screenshot JPGs from the Alpha composer/rail work — images only, no README |
+| [architecture.md](architecture.md) | Moved stub — the maintained reference is [reference/architecture.md](reference/architecture.md) |
 
 ---
 
@@ -126,5 +140,6 @@ docs/
 ├── product/               ← vision + core flows
 ├── *.md (ops/dev/security)← installation, backup, developing, security…
 ├── plans/                 ← pending design (meeting-mode)
+├── alpha/ · pr/           ← historical (see the Historical table above)
 └── ROADMAP.md             ← what's next (living)
 ```

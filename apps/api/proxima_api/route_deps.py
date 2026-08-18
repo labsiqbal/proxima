@@ -510,15 +510,31 @@ def build_route_deps(
                 path = project.get("path")
                 root = str(Path(cfg["workspace_root"]).resolve())
                 if path:
+                    rp: Path | None = None
                     try:
                         rp = Path(path).resolve()
                         if str(rp).startswith(root + os.sep) and rp.exists():
                             shutil.rmtree(rp)
-                    except Exception:
+                    except Exception as exc:
+                        # Audit G3: a swallowed rmtree failure used to delete
+                        # the DB rows anyway, so the UI claimed "deleted from
+                        # disk" while files remained. Refuse honestly and keep
+                        # the rows (this transaction rolls back) so the owner
+                        # can fix the cause and retry. Linked folders (outside
+                        # the workspace root) are never removed by design.
                         logging.getLogger("proxima.projects").exception(
                             "project dir removal failed for %s",
                             project.get("slug"),
                         )
+                        raise http_exception(
+                            status_code=409,
+                            detail=refusals.refusal_detail(
+                                "project_dir_removal_failed",
+                                "Proxima could not remove the project folder "
+                                f"{rp or path} ({exc}), so the project was NOT "
+                                "deleted",
+                            ),
+                        ) from exc
                 # Sessions only SET NULL on project delete, which would orphan every
                 # chat and task thread. Delete them first so messages/events/runs/
                 # agent_sessions cascade away cleanly.
@@ -571,7 +587,9 @@ def build_route_deps(
         # Deleting a project is exclusive work: Proxima refuses while anything
         # of that project is still running, and refuses just as hard when it
         # cannot prove nothing is. Both refusals stand; both now say what
-        # clears them (prune B5, #133).
+        # clears them (prune B5, #133). Records whose owner and sentinel are
+        # both proven dead are listed as stale so the owner can discard them
+        # explicitly instead of deadlocking (audit G1).
         reason = (
             "This project still has processes running, and deleting it would "
             "leave them behind"
@@ -579,11 +597,26 @@ def build_route_deps(
             else "Proxima cannot prove this project's processes have all "
             "stopped, so it will not delete it"
         )
+        stale = [dict(item) for item in getattr(recovery, "stale_records", ())]
+        extra: dict[str, Any] = {}
+        if stale:
+            extra["stale_records"] = stale
+        if not recovery.active and stale and recovery.unresolved == len(stale):
+            # Everything blocking the delete is proven dead: "stop running
+            # work" would send the owner hunting for processes that do not
+            # exist - the way out is the discard action.
+            return refusals.refusal_detail(
+                "purge_stale_guardians",
+                reason,
+                unresolved_processes=recovery.unresolved,
+                **extra,
+            )
         return refusals.refusal_detail(
             "purge_activity_blocked",
             reason,
             active_processes=recovery.active,
             unresolved_processes=recovery.unresolved,
+            **extra,
         )
 
     def _purge_project(project: dict[str, Any]) -> None:

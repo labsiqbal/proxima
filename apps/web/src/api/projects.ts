@@ -72,6 +72,19 @@ export const rebindIsConfirmable = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 409 && error.body?.confirmable === true
 export const renameProject = (token: string, slug: string, name: string) => api<Project>(`/api/projects/${slug}`, token, { method: 'PATCH', body: JSON.stringify({ name }) })
 export const deleteProject = (token: string, slug: string) => api<{ ok: boolean }>(`/api/projects/${slug}`, token, { method: 'DELETE' })
+// Guardian-deadlock recovery (audit G1): the owner's explicit discard of
+// activity-guardian records whose processes are proven dead, so a stale
+// record can no longer deadlock project delete / Ops-migration retry.
+export type StaleGuardianRecord = { guardian_id: string; record: string; sentinel_pid?: number; owner_pid?: number }
+export const discardStaleGuardians = (token: string, slug: string) =>
+  api<{ discarded: StaleGuardianRecord[]; active_processes: number; unresolved_processes: number }>(
+    `/api/projects/${encodeURIComponent(slug)}/activity-guardians/discard`, token, { method: 'POST' })
+// A delete/migration refusal the owner can act on carries the proven-dead
+// records in its body; everything else is a plain refusal.
+export const staleGuardiansOf = (error: unknown): StaleGuardianRecord[] =>
+  error instanceof ApiError && error.status === 409 && Array.isArray(error.body?.stale_records)
+    ? error.body.stale_records as StaleGuardianRecord[]
+    : []
 // The per-project layout map + memory-writes toggle (prune C4/C5).
 export const getProjectLayout = (token: string, slug: string) =>
   api<ProjectLayout>(`/api/projects/${encodeURIComponent(slug)}/layout`, token)

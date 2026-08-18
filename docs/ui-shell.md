@@ -126,9 +126,9 @@ The provider uses the existing Master session SSE stream as its only live path.
 Reconnect or a detected cursor gap triggers one authoritative reconciliation; there
 is no five-second Master polling loop. Its draft, selection, and scroll anchor survive
 route changes and browser refresh through owner-keyed session storage; the target
-remains an owner-keyed local preference. The header New Task control and Tasks →
-New task entry both seed this same composer while Master is enabled. The legacy
-standalone Task launcher remains a feature-off compatibility path only. Changing
+remains an owner-keyed local preference. The desk header **New Task** control
+seeds this same composer; the Tasks screen's separate `+ New task` opens the
+standalone task launcher. Changing
 the shell Container affects attachment and mention context but never silently
 changes Master Focus.
 
@@ -772,7 +772,7 @@ Add destinations through the existing `View`, feature policy, App routing, Sideb
 
 For shell changes, run `npm --prefix apps/web test`,
 `npm --prefix apps/web run build`, and `git diff --check`. Tests should cover
-navigation order and feature-off gating, tool-rail open/close with Terminal
+navigation order, tool-rail open/close with Terminal
 persistence, the dock's Files tree and its main-window handoff, asynchronous task success/failure, declared schedule inputs, cron
 grammar, keyboard resizing, and durable detail routes reached from Attention.
 

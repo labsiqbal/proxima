@@ -3,7 +3,7 @@
 > **GENERATED FILE - do not edit by hand.** Regenerate with `python3 scripts/gen_docs.py`.
 
 
-205 endpoints across 17 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
+202 endpoints across 17 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
 
 
 ## Modules
@@ -17,9 +17,9 @@
 - [`routes/files.py`](#routes-files-py) - 37 endpoints
 - [`routes/graph.py`](#routes-graph-py) - 15 endpoints
 - [`routes/graphs.py`](#routes-graphs-py) - 2 endpoints
-- [`routes/master.py`](#routes-master-py) - 25 endpoints
+- [`routes/master.py`](#routes-master-py) - 21 endpoints
 - [`routes/profiles.py`](#routes-profiles-py) - 12 endpoints
-- [`routes/projects.py`](#routes-projects-py) - 19 endpoints
+- [`routes/projects.py`](#routes-projects-py) - 20 endpoints
 - [`routes/reviews.py`](#routes-reviews-py) - 6 endpoints
 - [`routes/update.py`](#routes-update-py) - 3 endpoints
 - [`routes/wiki.py`](#routes-wiki-py) - 8 endpoints
@@ -191,8 +191,6 @@
 
 | Method | Path | Handler | Description |
 | --- | --- | --- | --- |
-| GET | `/api/alpha/desk` | `get_alpha_desk` |  |
-| POST | `/api/alpha/messages` | `create_master_message` |  |
 | GET | `/api/attention` | `get_attention` | Ephemeral header notifications: unread only, newest first. |
 | POST | `/api/attention/{item_id:path}/act` | `act_attention` |  |
 | POST | `/api/attention/{item_id:path}/dismiss` | `dismiss_attention` | Acknowledge a header item (#157). |
@@ -212,8 +210,6 @@
 | GET | `/api/master/desk` | `get_master_desk` |  |
 | PUT | `/api/master/focus` | `put_master_focus` |  |
 | POST | `/api/master/messages` | `create_master_message` |  |
-| GET | `/api/settings/alpha` | `get_master_settings` |  |
-| PUT | `/api/settings/alpha` | `put_master_settings` |  |
 | GET | `/api/settings/master` | `get_master_settings` |  |
 | PUT | `/api/settings/master` | `put_master_settings` |  |
 
@@ -247,6 +243,7 @@
 | DELETE | `/api/projects/{slug}` | `delete_project` |  |
 | GET | `/api/projects/{slug}` | `get_project` | Return one owner-visible Project compatibility payload. |
 | PATCH | `/api/projects/{slug}` | `update_project` |  |
+| POST | `/api/projects/{slug}/activity-guardians/discard` | `discard_stale_activity_guardians` | Owner-invoked recovery for the guardian-record deadlock (audit G1). |
 | GET | `/api/projects/{slug}/areas` | `list_project_areas` | The project's container areas: code areas (git-repo subfolders, |
 | POST | `/api/projects/{slug}/areas` | `add_project_area` | Manually register (or correct) a code area - T1's hybrid override. |
 | POST | `/api/projects/{slug}/areas/detect` | `detect_project_areas` | Re-run code-area auto-detection on demand. Only auto rows follow the |
@@ -335,4 +332,4 @@
 
 
 ---
-_Generated 2026-08-04 10:16 UTC._
+_Generated 2026-08-18 06:31 UTC._

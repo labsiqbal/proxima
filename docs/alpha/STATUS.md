@@ -48,3 +48,12 @@ Milestones are checked only against the evidence below.
 - P3 ACP auto-approve is scoped to the Alpha session and Alpha-spawned jobs, never enabled globally.
 - Job work may use the existing BYO git/gh commit, push, and PR path.
 - Unattended has no destructive admin handler. Alpha never restarts stuck work; satpam remains the sole stuck-run authority.
+
+## Post-completion note (2026-08-18)
+
+Alpha was renamed to Master in place (migration 31; see
+`docs/master-persistence-migration.md`). The one-release compatibility window
+has since passed: the deprecated `/api/alpha/desk`, `/api/alpha/messages`, and
+`/api/settings/alpha` route aliases and the `routes/alpha.py`,
+`alpha_runtime.py`, and `alpha_supervisor.py` compatibility modules have been
+removed. Canonical routes are `/api/master/*` and `/api/settings/master`.

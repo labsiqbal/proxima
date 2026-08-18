@@ -25,7 +25,6 @@ import type {
 	Project,
 	RunEvent,
 	WikiDraft,
-	WorkflowDraft,
 } from "../types";
 import { ChatThread } from "../components/chat/ChatThread";
 import { WikiNotePreview } from "../components/wiki/WikiNotePreview";
@@ -40,7 +39,7 @@ import { IconAgents, IconClose, IconNewChat, IconWiki } from "../components/shel
 import { notify } from "../lib/notify";
 import { useWorkChatState } from "../work/WorkChatStateProvider";
 
-const cleanName = (n: string) => n.replace(/\s*\(private\)\s*$/i, "");
+const cleanName = (n: string) => n.replace(/\s*\((personal|private)\)\s*$/i, "");
 
 /** Slash commands that intentionally continue through the ordinary agent-run path. */
 export function isAgentTurnSlashCommand(
@@ -61,12 +60,14 @@ export const AGENT_PICKER_LOCKED_REASON =
 /**
  * Agents dropdown stays locked while this session has active work — the same
  * `busyRun` truth that drives Cancel run (local send, goal-loop next turn, or
- * reconnect restore of a still-running session).
+ * reconnect restore of a still-running session) — and during the optimistic
+ * send that precedes it, when switching agents would misroute the new run.
  */
 export function isAgentPickerLocked(
 	busyRun: number | null | undefined,
+	sending = false,
 ): boolean {
-	return busyRun != null;
+	return busyRun != null || sending;
 }
 
 export function chatDraftScopeKey(
@@ -125,7 +126,6 @@ export function ChatScreen(props: {
 	onSession: (s: ChatSession) => void;
 	onRefresh: () => Promise<void>;
 	onNewSession: () => Promise<void>;
-	onWorkflowDraft?: (draft: WorkflowDraft) => void;
 	onGraphDraft?: (draft: GraphWorkflowDraft) => void;
 	onOpenOutput?: (link: OutputLink, origin: ChatSession | null) => void;
 	runRecipeNonce?: number;
@@ -147,6 +147,9 @@ export function ChatScreen(props: {
 	const [localSession, setLocalSession] = React.useState<ChatSession | null>(
 		null,
 	);
+	// True from the optimistic send until the run lands (or the send fails) —
+	// drives the thinking indicator so Enter never reads as dead.
+	const [sending, setSending] = React.useState(false);
 	const [error, setError] = React.useState("");
 	const [wikiNotice, setWikiNotice] = React.useState("");
 	const [wikiDraft, setWikiDraft] = React.useState<WikiDraft | null>(null);
@@ -377,6 +380,9 @@ export function ChatScreen(props: {
 	async function submit(text: string, promptMode: PromptMode = "chat") {
 		const seq = ++actionSeq.current;
 		setError("");
+		// Content of the optimistic user bubble appended before the round-trips,
+		// so the failure path can drop exactly that unsaved tail.
+		let optimistic: string | null = null;
 		try {
 			const trimmed = text.trim();
 			// Media commands are real prompts — the backend routes them to the selected
@@ -426,6 +432,7 @@ export function ChatScreen(props: {
 				if (name === "/model" || name === "/clear" || name === "/tools") {
 					setMessages((current) => [
 						...current,
+						{ role: "user", content: trimmed },
 						{
 							role: "system",
 							content: `${name} is managed by Proxima UI, not raw chat.`,
@@ -489,6 +496,7 @@ export function ChatScreen(props: {
 				}
 				setMessages((current) => [
 					...current,
+					{ role: "user", content: trimmed },
 					{
 						role: "system",
 						content: `Unknown command ${name}. Type /help to see available commands.`,
@@ -497,6 +505,16 @@ export function ChatScreen(props: {
 				return;
 			}
 			const prompt = trimmed.startsWith("//") ? trimmed.slice(1) : trimmed;
+			// Optimistic feedback: append the user bubble and show the thinking
+			// indicator NOW, before the ensureSession/createRun round-trips (a new
+			// chat costs 2 RTTs before anything appears otherwise). The saved
+			// history reload on completion replaces the optimistic bubble.
+			optimistic = prompt;
+			setMessages((current) => [
+				...current,
+				{ role: "user", content: prompt },
+			]);
+			setSending(true);
 			const session = await ensureSession(prompt);
 			if (
 				!mountedRef.current ||
@@ -504,10 +522,6 @@ export function ChatScreen(props: {
 				activeSessionIdRef.current !== session.id
 			)
 				return;
-			setMessages((current) => [
-				...current,
-				{ role: "user", content: prompt },
-			]);
 			const participantProfileIds =
 				promptMode === "chat"
 					? undefined
@@ -544,9 +558,24 @@ export function ChatScreen(props: {
 				setEvents(eventBody.events);
 			await props.onRefresh();
 		} catch (err) {
-			if (mountedRef.current && seq === actionSeq.current)
+			if (mountedRef.current && seq === actionSeq.current) {
+				// Send failed — drop the optimistic bubble (the composer restores
+				// the draft so nothing is lost).
+				if (optimistic != null)
+					setMessages((current) => {
+						const last = current[current.length - 1];
+						return last &&
+							last.id == null &&
+							last.role === "user" &&
+							last.content === optimistic
+							? current.slice(0, -1)
+							: current;
+					});
 				setError(String(err));
+			}
 			throw err;
+		} finally {
+			if (mountedRef.current && seq === actionSeq.current) setSending(false);
 		}
 	}
 
@@ -717,20 +746,20 @@ export function ChatScreen(props: {
 				<Dropdown
 					className="agent-dd"
 					dropUp
-					disabled={isAgentPickerLocked(busyRun)}
+					disabled={isAgentPickerLocked(busyRun, sending)}
 					title={
-						isAgentPickerLocked(busyRun)
+						isAgentPickerLocked(busyRun, sending)
 							? AGENT_PICKER_LOCKED_REASON
 							: undefined
 					}
 					ariaLabel={
-						isAgentPickerLocked(busyRun)
+						isAgentPickerLocked(busyRun, sending)
 							? AGENT_PICKER_LOCKED_REASON
 							: undefined
 					}
 					value={String(props.activeProfile?.id || "")}
 					onChange={(id) => {
-						if (isAgentPickerLocked(busyRun)) return;
+						if (isAgentPickerLocked(busyRun, sending)) return;
 						const p = props.profiles.find(
 							(profile) => profile.id === Number(id),
 						);
@@ -770,7 +799,7 @@ export function ChatScreen(props: {
 			    So there is no "Save to recipe" arm here — only the promote path out of
 			    an ordinary chat: talk until the scope is clear, then slice it into a
 			    plan (the key moment of the flow). */}
-			{activeSession && (props.onWorkflowDraft || props.onGraphDraft) && (
+			{activeSession && props.onGraphDraft && (
 				<ConvertToWorkflowButton
 					token={props.token}
 					sessionId={activeSession.id}
@@ -780,7 +809,6 @@ export function ChatScreen(props: {
 					busyLabel="Slicing into plan…"
 					onDraft={draft => {
 						if ("graph" in draft) props.onGraphDraft?.(draft);
-						else props.onWorkflowDraft?.(draft);
 					}}
 					onError={setError}
 				/>
@@ -806,6 +834,7 @@ export function ChatScreen(props: {
 				messages={messages}
 				events={events}
 				pendingRunId={busyRun}
+				sending={sending}
 				token={props.token}
 				slug={projSlug}
 				agentName={

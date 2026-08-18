@@ -424,7 +424,17 @@ class RunPrompting:
                     ") VALUES (?, ?, ?)",
                     (session_id, hermes_home, acp_sid),
                 )
-            active_runs[run_id] = (proc, acp_sid)
+            active_runs[run_id] = (
+                proc,
+                acp_sid,
+                (
+                    spec,
+                    hermes_home,
+                    cwd,
+                    bool(manager_options.get("master_chat_only")),
+                    manager_options.get("cache_scope"),
+                ),
+            )
             return proc, acp_sid, True
         # ACP sessions are home-specific: look up THIS home's session for the
         # thread (each collaborator has their own). Loading another home's id
@@ -449,7 +459,17 @@ class RunPrompting:
                     "INSERT OR REPLACE INTO agent_sessions(session_id, hermes_home, acp_session_id) VALUES (?, ?, ?)",
                     (session_id, hermes_home, acp_sid),
                 )
-        active_runs[run_id] = (proc, acp_sid)
+        active_runs[run_id] = (
+            proc,
+            acp_sid,
+            (
+                spec,
+                hermes_home,
+                cwd,
+                bool(manager_options.get("master_chat_only")),
+                manager_options.get("cache_scope"),
+            ),
+        )
         return proc, acp_sid, fresh_session
 
     def build_prompt_text(
@@ -811,5 +831,15 @@ class RunPrompting:
                 "INSERT OR REPLACE INTO agent_sessions(session_id, hermes_home, acp_session_id) VALUES (?, ?, ?)",
                 (session_id, hermes_home, sid2),
             )
-        active_runs[run_id] = (proc2, sid2)
+        active_runs[run_id] = (
+            proc2,
+            sid2,
+            (
+                spec,
+                hermes_home,
+                cwd,
+                master_dynamic_tools is not None,
+                manager_options.get("cache_scope"),
+            ),
+        )
         return proc2, sid2

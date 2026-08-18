@@ -95,6 +95,34 @@ config = (
             int(DEFAULT_CONFIG["run_worker_concurrency"]),
         ),
         "start_worker": env_bool("PROXIMA_START_WORKER", True),
+        # Master Task-agent slots (S1): documented and read by the uvicorn
+        # entrypoint, but this install path dropped the override entirely.
+        "master_max_parallel": env_int(
+            "PROXIMA_MASTER_MAX_PARALLEL",
+            int(DEFAULT_CONFIG["master_max_parallel"]),
+        ),
+        # Identity-doc projection refresh cadence (S2c), mirrored from main.py.
+        "container_registry_refresh_seconds": env_int(
+            "PROXIMA_CONTAINER_REGISTRY_REFRESH_SECONDS",
+            int(DEFAULT_CONFIG["container_registry_refresh_seconds"]),
+        ),
+        # Stall/heartbeat/archive knobs (S3/C5): registered in DEFAULT_CONFIG,
+        # overridable on both entrypoints.
+        "run_stale_seconds": env_int(
+            "PROXIMA_RUN_STALE_SECONDS",
+            int(DEFAULT_CONFIG["run_stale_seconds"]),
+        ),
+        "run_heartbeat_seconds": env_int(
+            "PROXIMA_RUN_HEARTBEAT_SECONDS",
+            int(DEFAULT_CONFIG["run_heartbeat_seconds"]),
+        ),
+        "job_archive_days": env_int(
+            "PROXIMA_JOB_ARCHIVE_DAYS",
+            int(DEFAULT_CONFIG["job_archive_days"]),
+        ),
+        "start_scheduler": env_bool(
+            "PROXIMA_START_SCHEDULER", bool(DEFAULT_CONFIG["start_scheduler"])
+        ),
         "graph_node_concurrency": env_int(
             "PROXIMA_GRAPH_NODE_CONCURRENCY",
             int(DEFAULT_CONFIG["graph_node_concurrency"]),

@@ -466,6 +466,9 @@ export function Composer({
 				setDraft(text);
 				setAtts(atts);
 			}
+			// The mode chip reset at submit start too — a failed send must hand
+			// brainstorm/debate back along with the draft, not silently downgrade.
+			if (mountedRef.current && seq === submitSeq.current) setMode(submitMode);
 		} finally {
 			if (mountedRef.current && seq === submitSeq.current) setSubmitting(false);
 		}
@@ -602,7 +605,9 @@ export function Composer({
 					});
 				}}
 				onBlur={() => window.setTimeout(() => setMention(null), 120)}
-				disabled={disabled || submitting}
+				// Not `submitting`: the composer stays typeable while a send is in
+				// flight (the submit() guard already prevents double-send).
+				disabled={disabled}
 				aria-autocomplete="list"
 				aria-controls={
 					mention && mentionMatches.length > 0
@@ -729,7 +734,7 @@ export function Composer({
 						disabled={disabled || submitting}
 						aria-haspopup="menu"
 						aria-expanded={genOpen}
-						title={combinedActions ? "Add files, image task, video task, or design task" : "Generate an image (/image), a video (/video), or draft a design (/design)"}
+						title={combinedActions ? "Add files, an image task, or a design task" : "Generate an image (/image), a video (/video), or draft a design (/design)"}
 						onClick={() => setGenOpen((o) => !o)}
 					>
 						{combinedActions ? <IconPlus size={16} /> : <IconSparkle size={15} />}

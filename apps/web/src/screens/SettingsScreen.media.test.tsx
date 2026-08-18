@@ -99,6 +99,19 @@ describe('Media generation settings', () => {
     expect(saveImageGenSettings).not.toHaveBeenCalled()
   })
 
+  it('keeps the Saved. confirmation after the post-save reload (F1)', async () => {
+    const user = userEvent.setup()
+    render(<MediaGenerationPanels token="t" />)
+
+    const card = (await screen.findByRole('heading', { level: 3, name: 'Video generation' })).closest('.panel')!
+    await user.click(within(card as HTMLElement).getByRole('button', { name: /Save provider/ }))
+
+    expect(await within(card as HTMLElement).findByText('Saved.')).toBeVisible()
+    // The reload round-trip must not wipe the confirmation.
+    await waitFor(() => expect(getVideoGenSettings).toHaveBeenCalledTimes(2))
+    expect(within(card as HTMLElement).getByText('Saved.')).toBeVisible()
+  })
+
   it('reports the video test-connection result', async () => {
     const user = userEvent.setup()
     render(<MediaGenerationPanels token="t" />)

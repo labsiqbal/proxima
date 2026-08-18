@@ -33,6 +33,25 @@ const declarationsOf = (selector: string): Map<string, string> => {
 const isSemantic = (name: string) =>
   /^--ui-(danger|success|warning)/.test(name) || name === '--ui-error-text'
 
+// design-audit-2026-08-17 C1: --shadow-lg, --ui-text, --ui-surface-hover and
+// friends were referenced for months with no declaration, and an unresolved
+// var() silently voids the whole property (elevation and hover feedback just
+// disappeared). References that carry their own fallback are exempt — the
+// failure mode is a bare var(--x) with no --x declared anywhere.
+const declaredTokens = new Set(
+  [...withoutComments.matchAll(/(--[\w-]+)\s*:/g)].map(([, name]) => name),
+)
+const bareReferences = new Set(
+  [...withoutComments.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map(([, name]) => name),
+)
+
+describe('token references', () => {
+  it('declares every token referenced without a fallback', () => {
+    const missing = [...bareReferences].filter(name => !declaredTokens.has(name))
+    expect(missing).toEqual([])
+  })
+})
+
 describe('semantic surface tokens', () => {
   const root = declarationsOf(':root')
   const dark = declarationsOf(':root[data-theme="dark"]')

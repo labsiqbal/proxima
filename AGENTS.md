@@ -1,10 +1,10 @@
 # proxima
 
-Type: coding · Ownership: tool · Delivery mode: local-only · STATUS: ON HOLD
+Type: coding · Ownership: tool · Delivery mode: local-only · STATUS: ACTIVE
 
-Self-hosted cockpit for delegating work to agent CLIs. ON HOLD per the owner
-(2026-08-06) while the workspace Standards stack settles. Follow the
-Standards: ~/projects/.standards/.
+Self-hosted cockpit for delegating work to agent CLIs. Revived by the owner
+2026-08-17 (hold from 2026-08-06 lifted; the Standards stack settled at
+~/workspace/.standards/). Follow the Standards: ~/workspace/.standards/.
 
 # Proxima Agent Rules
 

@@ -33,7 +33,6 @@ from ..job_checkpoints import (
 from ..master_persistence import (
     MasterPersistenceError,
     canonical_job_payload,
-    legacy_alpha_payload,
 )
 from ..runner_specs import (
     RUNNER_SPECS,
@@ -314,11 +313,6 @@ def register(app, deps):
             }
         )
 
-    @app.get("/api/alpha/desk", deprecated=True)
-    def get_alpha_desk(user: dict[str, Any] = Depends(current_user)):
-        return legacy_alpha_payload(get_master_desk(user))
-
-    @app.post("/api/alpha/messages", status_code=202, deprecated=True)
     @app.post("/api/master/messages", status_code=202)
     def create_master_message(
         payload: dict[str, Any], user: dict[str, Any] = Depends(current_user)
@@ -552,22 +546,28 @@ def register(app, deps):
             ),
         }
 
-    @app.get("/api/settings/alpha", deprecated=True)
+    def _master_runner_id(profile: dict[str, Any]) -> Any:
+        """The runner_id the settings contract reads back (F6): the stored
+        master.runner_id that PUT writes, falling back to the identity profile's
+        runner when unset (the derived default ensure_master_identity picked)."""
+        return app_settings.get_setting(db(), "master.runner_id") or profile["runner_id"]
+
     @app.get("/api/settings/master")
     def get_master_settings(user: dict[str, Any] = Depends(current_user)):
         profile, _session = _identity(user)
         return {
             **app_settings.get_master_settings(db()),
-            "runner_id": profile["runner_id"],
+            "runner_id": _master_runner_id(profile),
             "max_parallel": master_parallel_limit(app.state.config),
             "graph_policy": _graph_policy(),
         }
 
-    @app.put("/api/settings/alpha", deprecated=True)
     @app.put("/api/settings/master")
     def put_master_settings(
         payload: dict[str, Any], user: dict[str, Any] = Depends(current_user)
     ):
+        # Validate everything first, then write (S9): a 422 must have no side
+        # effects, so the runner_id write moves below the budget validation.
         runner_id = payload.get("runner_id")
         if runner_id is not None:
             if not isinstance(runner_id, str) or not runner_is_selectable(runner_id):
@@ -575,7 +575,6 @@ def register(app, deps):
                     status_code=422, detail="unknown Master backing runner"
                 )
             _require_conforming_runner(runner_id)
-            app_settings.set_setting(db(), "master.runner_id", runner_id)
         for boolean_key in ("unattended", "tour_core_done"):
             if boolean_key in payload and not isinstance(payload[boolean_key], bool):
                 raise HTTPException(
@@ -607,6 +606,8 @@ def register(app, deps):
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if runner_id is not None:
+            app_settings.set_setting(db(), "master.runner_id", runner_id)
         profile, _session = _identity(user)
         db().execute(
             "INSERT INTO audit_log(actor_user_id, action, target_type, target_id, metadata) "
@@ -624,7 +625,7 @@ def register(app, deps):
         )
         return {
             **settings,
-            "runner_id": profile["runner_id"],
+            "runner_id": _master_runner_id(profile),
             "max_parallel": master_parallel_limit(app.state.config),
             "graph_policy": _graph_policy(),
         }

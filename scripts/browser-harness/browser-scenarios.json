@@ -57,15 +57,11 @@
           "selector": "select[aria-label='Backing runner'] option:not(:disabled):not([data-master-eligible='true'])"
         },
         {
-          "action": "click",
+          "action": "assert_absent",
           "selector": "button[aria-label='Hide work panel']"
         },
         {
-          "action": "assert",
-          "selector": "button[aria-label='Show work panel']"
-        },
-        {
-          "action": "click",
+          "action": "assert_absent",
           "selector": "button[aria-label='Show work panel']"
         }
       ]

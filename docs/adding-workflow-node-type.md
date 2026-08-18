@@ -137,11 +137,10 @@ apps/api/.venv/bin/python scripts/gen_docs.py  # routes/schema changes only
 
 Then run diagnostics on every changed source file and manually exercise:
 
-1. feature off: graph navigation absent and graph API returns 503 without writes;
-2. feature on: architect draft → queued plan edit → explicit start;
-3. node success/failure/review → correction or rerun → descendant recomputation;
-4. final approval and optional template save;
-5. one classic linear workflow from start through completion.
+1. architect draft → queued plan edit → explicit start;
+2. node success/failure/review → correction or rerun → descendant recomputation;
+3. final approval and optional template save;
+4. one classic linear workflow from start through completion.
 
 Update `workflow-graph.md`, `CAPABILITIES.md`, architecture/feature-map, and generated
 API/database references in the same commit when their truth changes.
