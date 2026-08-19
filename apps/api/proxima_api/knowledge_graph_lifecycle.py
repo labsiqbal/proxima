@@ -1,8 +1,8 @@
 """Knowledge graph lifecycle: Ops allowlist freshness, debounce, and rebuild queue.
 
 Group 11 owns at most one Knowledge graph per Container Ops area. Builds only
-read the resolved Ops allowlist. Code graph lifecycle remains separate. Focus
-epochs and history projection are later groups.
+read the resolved Ops allowlist. Focus epochs and history projection are later
+groups.
 """
 from __future__ import annotations
 

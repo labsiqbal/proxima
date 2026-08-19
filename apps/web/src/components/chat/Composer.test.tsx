@@ -385,7 +385,6 @@ describe("Composer slash commands", () => {
 			"/session",
 			"/project",
 			"/runner",
-			"/goal",
 			"/skill-master",
 		].map((name) => ({
 			name,
@@ -406,7 +405,7 @@ describe("Composer slash commands", () => {
 		expect(list).toHaveClass("slash-popover");
 		const options = list.querySelectorAll('[role="option"]');
 		expect(options.length).toBeGreaterThan(SLASH_COMMAND_LIST_VIEWPORT_ROWS);
-		expect(options).toHaveLength(8);
+		expect(options).toHaveLength(7);
 		// Fifth+ catalog entries remain in the DOM; CSS max-height scrolls the list.
 		expect(
 			screen.getByRole("option", {

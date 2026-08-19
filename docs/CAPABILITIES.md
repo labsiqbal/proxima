@@ -450,23 +450,14 @@ a root-repository Code graph, and enforces server ceilings for build/query time,
 depth, tokens, result count, and graph bytes. Every internal query result carries
 exact scope, generation, freshness, citations, and provenance.
 
-Group 10 adds the **Code graph lifecycle** on top of that adapter:
+Group 10 previously ran a **Code graph lifecycle** (auto-build on Area
+registration, stale-on-merge, scheduled audits, dirty-tree debounce). That
+lifecycle is **removed** (2026-08-19 cut pass): code graphs are now built or
+refreshed only on explicit request via `POST /api/containers/{slug}/graphs/rebuild`
+(`kind="code"`), and `graph_states` rows materialize as `missing`/`stale` until
+then. The knowledge graph lifecycle (wiki) is unchanged — Master `query_context`
+and the Knowledge allowlist still use it. Rebuild robustness is unchanged:
 
-- One distinct Code graph state row per registered repo Area (never a Task
-  worktree). The canonical graph lives in Proxima's runtime dir at
-  `<workspace_root>/graphs/container-<id>/code-area-<area_id>/graph.json`
-  (prune C2): builds never create `graphify-out/` or append ignore lines
-  inside the repo. Pre-C2 rows pointing inside an Area reset to the runtime
-  path on next resolve ("registered graph scope changed") and rebuild there.
-- Initial full build is enqueued when a code Area is registered (create, link,
-  detect, or manual add).
-- A successful Proxima Task merge marks **only that Area's** Code graph `stale`
-  immediately, then enqueues a rebuild (incremental when the base→merge range is
-  safe; full rebuild for unknown history, force-push, tool-version mismatch,
-  manifest mismatch, or failed incremental).
-- External canonical HEAD or tracked-source fingerprint drift is detected by a
-  scheduled audit that only walks already-registered Code graph Areas.
-- Stable working-tree dirty tracked changes are debounced and then enqueued.
 - Failed, interrupted, ENOSPC, malformed, or incomplete rebuilds preserve
   last-good bytes and leave Tasks / SQLite Live state unaffected. Canonical
   metadata reads and last-good preservation use descriptor snapshots bounded by
@@ -780,9 +771,8 @@ labels consume the same canonical effective status as its run projection.
 
 **Tours:** after setup, the first main-UI visit opens a keyboard-trapped core tour
 with five chapters. Completion is recorded both in the browser marker and in
-Master settings, so the tour never replays once completed. Settings → Help & Tours
-can replay it and launch chapters for Workflows, Projects/tools, Artifacts,
-Design, Agents, remote/safety, and Settings.
+Master settings, so the tour never replays once completed. Settings → Help
+can replay it.
 
 **Endpoints:** `GET /api/master/desk`, `POST /api/master/messages`,
 `GET/PUT /api/settings/master`, `GET /api/attention`,
@@ -796,14 +786,7 @@ canonical responses expose only Master naming and
 `origin_master_session_id`. See
 [Master persistence migration](master-persistence-migration.md).
 
-## 4. Goal loop (multi-step autonomy)
-
-**Why:** Give a goal; the agent keeps advancing across turns until done.
-**How:** `/goal` sets an objective; the advance hook carries prior-step context.
-Phase-1 note (T5): for repo work the plan/job path with timeout auto-continuation
-(§8 Long work) supersedes the goal loop as the long-run mechanism; goal mode remains
-a chat-side feature as-is (its timeout behavior is unchanged by slice 5).
-**Endpoints:** `POST /api/sessions/{id}/goal`, `/goal/cancel`.
+## 4. (removed — goal loop superseded; see "Removed" below)
 
 ## 5. Chat → Wiki (knowledge continuity)
 
@@ -2436,6 +2419,13 @@ The update modal only reports availability; manual promotion remains unavailable
 ---
 
 ## Removed (was multi-user, now single-user)
+
+Also removed later (2026-08-19 cut pass, owner decision): the **goal loop**
+(`/goal`, `POST /api/sessions/{id}/goal[/cancel]`, `goal_loop.py`; superseded by
+plan/jobs + Master unattended — the `sessions.goal_*` columns remain as harmless
+history), **Settings → Help chapters** (stub content; the core tour stays), and
+the **Code graph lifecycle** background machinery (code graphs are explicit-rebuild
+only now; the knowledge graph lifecycle stays).
 
 In-app user accounts, roles (`environment_admin`/`member`), multi-user login,
 team bootstrap, invite links, project membership/sharing, project

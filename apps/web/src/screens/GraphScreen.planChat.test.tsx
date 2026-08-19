@@ -41,7 +41,7 @@ vi.mock('../hooks/useProjectMentionItems', () => ({
   useProjectMentionItems: () => [],
 }))
 vi.mock('../api/sessions', () => ({
-  listMessages: vi.fn().mockResolvedValue({ messages: [], goal: null }),
+  listMessages: vi.fn().mockResolvedValue({ messages: [] }),
 }))
 vi.mock('../api/runs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/runs')>()),
@@ -87,7 +87,7 @@ describe('GraphScreen plan chat', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(listGraphJobs).mockResolvedValue({ items: [] })
-    vi.mocked(listMessages).mockResolvedValue({ messages: [], goal: null } as never)
+    vi.mocked(listMessages).mockResolvedValue({ messages: [] } as never)
   })
 
   it('re-pins a thread for a plan whose chat session was deleted', async () => {

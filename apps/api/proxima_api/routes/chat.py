@@ -1,6 +1,6 @@
-"""Session / run / goal / message / event-stream / terminal routes for the Proxima API.
+"""Session / run / message / event-stream / terminal routes for the Proxima API.
 
-The chat runtime: sessions+messages, runs+goal loops, wiki-note draft/commit,
+The chat runtime: sessions+messages, runs, wiki-note draft/commit,
 promote-to-workflow, dashboard, SSE event stream, the in-browser terminal WS, the
 session event WS, and run get/cancel/permission. Extracted via register() —
 handler bodies verbatim. user_from_token_query stays in main.py (shared) and is
@@ -55,10 +55,8 @@ from ..run_prompting import (
     markdown_image_paths,
 )
 from ..runners import detect_runners
-from ..goal_loop import GOAL_INSTRUCTIONS, build_goal_prompt
 from ..schemas import (
     ChatSendRequest,
-    GoalRequest,
     MessageCreateRequest,
     PermissionResponse,
     PromoteWorkflowRequest,
@@ -607,23 +605,7 @@ def register(app, deps):
                 if m["run_id"] in duration_by_run:
                     m["duration_s"] = duration_by_run[m["run_id"]]
             out.append(m)
-        g = (
-            db()
-            .execute(
-                "SELECT goal_text, goal_status, goal_iteration, goal_max FROM sessions WHERE id = ?",
-                (session_id,),
-            )
-            .fetchone()
-        )
-        goal = None
-        if g and g["goal_text"] and g["goal_status"]:
-            goal = {
-                "objective": g["goal_text"],
-                "status": g["goal_status"],
-                "iteration": g["goal_iteration"],
-                "max": g["goal_max"],
-            }
-        return {"messages": out, "goal": goal}
+        return {"messages": out}
 
     @app.post("/api/sessions/{session_id}/messages")
     def create_message(
@@ -724,35 +706,10 @@ def register(app, deps):
             media = _maybe_complete_chat_media(session_id, payload, user)
             if media is not None:
                 return media
-        # Resume a goal that paused waiting for the user: their reply re-enters goal
-        # mode (instructions appended so the loop continues from this turn). An
-        # explicit method command starts its own methodology instead.
         prompt = agent_turn["message"] if agent_turn is not None else payload.message
         run_kind = (
             agent_turn["runKind"] if agent_turn is not None else effective_prompt_mode
         )
-        goal = (
-            db()
-            .execute(
-                "SELECT goal_text, goal_status FROM sessions WHERE id = ?",
-                (session_id,),
-            )
-            .fetchone()
-        )
-        goal_superseded = False
-        if agent_turn is not None:
-            if goal and goal["goal_status"] == "blocked" and goal["goal_text"]:
-                db().execute(
-                    "UPDATE sessions SET goal_status = 'cancelled' WHERE id = ? AND goal_status = 'blocked'",
-                    (session_id,),
-                )
-                goal_superseded = True
-        elif goal and goal["goal_status"] == "blocked" and goal["goal_text"]:
-            prompt = payload.message + GOAL_INSTRUCTIONS
-            db().execute(
-                "UPDATE sessions SET goal_status = 'running' WHERE id = ?",
-                (session_id,),
-            )
         if payload.instant_result is not None:
             cur = db().execute(
                 """
@@ -787,14 +744,6 @@ def register(app, deps):
                     "prompt_mode": effective_prompt_mode,
                 },
             )
-            if goal_superseded:
-                app.state.worker.add_event(
-                    run_id,
-                    session_id,
-                    session["project_id"],
-                    "goal.update",
-                    {"status": "cancelled"},
-                )
             app.state.worker.add_event(
                 run_id, session_id, session["project_id"], "run.started", {}
             )
@@ -850,127 +799,11 @@ def register(app, deps):
                 "prompt_mode": effective_prompt_mode,
             },
         )
-        if goal_superseded:
-            app.state.worker.add_event(
-                run_id,
-                session_id,
-                session["project_id"],
-                "goal.update",
-                {"status": "cancelled"},
-            )
         db().execute(
             "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (session_id,),
         )
         return {"run_id": run_id, "session_id": session_id, "status": "queued"}
-
-    @app.post("/api/sessions/{session_id}/goal", status_code=202)
-    def start_goal(
-        session_id: int,
-        payload: GoalRequest,
-        user: dict[str, Any] = Depends(current_user),
-    ):
-        session = session_for_user(session_id, user)
-        require_generic_run_mode(session.get("mode"))
-        profile = profile_for_user(payload.profile_id, user)
-        db().execute(
-            "UPDATE sessions SET goal_text = ?, goal_status = 'running', goal_iteration = 0, goal_max = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (payload.objective, payload.max_iter, session_id),
-        )
-        db().execute(
-            "INSERT INTO messages(session_id, role, content, author) VALUES (?, 'user', ?, ?)",
-            (session_id, f"🎯 Goal: {payload.objective}", user["username"]),
-        )
-        cur = db().execute(
-            "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home) "
-            "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
-            (
-                session_id,
-                session["project_id"],
-                user["id"],
-                profile["id"],
-                profile["runner_id"],
-                build_goal_prompt(payload.objective, True),
-                payload.model or profile["default_model"],
-                profile["hermes_home"],
-            ),
-        )
-        run_id = _as_int(cur.lastrowid)
-        app.state.worker.add_event(
-            run_id,
-            session_id,
-            session["project_id"],
-            "goal.update",
-            {
-                "status": "running",
-                "iteration": 0,
-                "max": payload.max_iter,
-                "objective": payload.objective,
-            },
-        )
-        app.state.worker.add_event(
-            run_id,
-            session_id,
-            session["project_id"],
-            "run.queued",
-            {"runner": profile["runner_id"], "goal": True},
-        )
-        return {"run_id": run_id, "session_id": session_id, "status": "running"}
-
-    @app.post("/api/sessions/{session_id}/goal/cancel")
-    def cancel_goal(session_id: int, user: dict[str, Any] = Depends(current_user)):
-        session = session_for_user(session_id, user)
-        db().execute(
-            "UPDATE sessions SET goal_status = 'cancelled' WHERE id = ? AND goal_status = 'running'",
-            (session_id,),
-        )
-        active = (
-            db()
-            .execute(
-                "SELECT id, project_id FROM runs WHERE session_id = ? AND status IN ('queued','running') ORDER BY id DESC",
-                (session_id,),
-            )
-            .fetchall()
-        )
-        if active:
-            # Mark the run cancelled BEFORE signalling the agent, so the worker's
-            # post-prompt guard sees 'cancelled' and doesn't save the interrupted
-            # turn as completed. A still-queued continuation is cancelled too, so
-            # claim_run won't execute one more goal turn after the user cancelled.
-            db().execute(
-                "UPDATE runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP WHERE session_id = ? AND status IN ('queued','running')",
-                (session_id,),
-            )
-            for r in active:
-                app.state.worker.add_event(
-                    _as_int(r["id"]), session_id, r["project_id"], "run.cancelled", {}
-                )
-                app.state.worker.cancel(_as_int(r["id"]))
-            if session["mode"] == "master":
-                with app.state.db_lock:
-                    changed_focus = master_focus.apply_pending_if_idle(
-                        db(),
-                        master_session_id=session_id,
-                    )
-                if changed_focus:
-                    app.state.hub.notify(session_id)
-        lr = (
-            db()
-            .execute(
-                "SELECT id FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
-                (session_id,),
-            )
-            .fetchone()
-        )
-        if lr:
-            app.state.worker.add_event(
-                _as_int(lr["id"]),
-                session_id,
-                session["project_id"],
-                "goal.update",
-                {"status": "cancelled"},
-            )
-        return {"status": "cancelled"}
 
     def _session_wiki_root(
         session: dict[str, Any], user: dict[str, Any]
@@ -1970,7 +1803,7 @@ def register(app, deps):
         recent = [
             dict(r)
             for r in d.execute(
-                "SELECT s.id, s.title, s.workflow_id, s.updated_at, s.goal_status, s.mode, p.slug AS project_slug, "
+                "SELECT s.id, s.title, s.workflow_id, s.updated_at, s.mode, p.slug AS project_slug, "
                 "(SELECT r.status FROM runs r WHERE r.session_id = s.id ORDER BY r.id DESC LIMIT 1) AS last_run_status "
                 "FROM sessions s LEFT JOIN projects p ON p.id = s.project_id "
                 "ORDER BY s.updated_at DESC LIMIT 7"

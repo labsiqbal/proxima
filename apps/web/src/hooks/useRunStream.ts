@@ -11,8 +11,8 @@ export const TERMINAL_EVENTS = new Set(['run.completed', 'run.failed', 'run.canc
 //   • coalescing high-frequency message.delta events into an `events` list at ~30fps,
 //   • the in-flight `busyRun` (+ a ref so event handlers can guard without stale closures),
 //   • re-attaching to a run that is still running when a session is (re)opened.
-// Each surface supplies only an `onEvent` handler for ITS specifics (rendering, goal
-// loops, applying a design reply). The plumbing is written and tested once here, so a
+// Each surface supplies only an `onEvent` handler for ITS specifics (rendering,
+// applying a design reply). The plumbing is written and tested once here, so a
 // new surface can't reintroduce the poll-vs-stream / lost-thinking / no-reconnect bugs
 // that came from each chat rolling its own.
 export function useRunStream(token: string, sessionId: number | null, onEvent?: (e: RunEvent) => void) {

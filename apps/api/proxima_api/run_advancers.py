@@ -1,4 +1,4 @@
-"""Goal-loop and workflow-job continuation helpers for RunWorker."""
+"""Workflow-job continuation helpers for RunWorker."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ from typing import Any
 from . import workflows as wf
 from . import state
 from .auth import iso_now
-from .goal_loop import build_goal_prompt, parse_goal_status
 from .task_delegation import completed_landing_status
 
 AddEvent = Callable[[int, int, int | None, str, dict[str, Any]], None]
@@ -20,65 +19,6 @@ class RunAdvancers:
     def __init__(self, app: Any) -> None:
         self.app = app
 
-    def advance_goal(self, run: dict[str, Any], answer: str, add_event: AddEvent) -> None:
-        """After a goal-mode turn, enqueue the next turn or finish the goal.
-        Self-perpetuating: each continuation is a fresh queued run in the SAME
-        ACP session (same profile/runner), so the agent keeps its context."""
-        db = self.app.state.worker_db
-        session_id = int(run["session_id"])
-        with self.app.state.db_lock:
-            s = db.execute(
-                "SELECT goal_text, goal_status, goal_iteration, goal_max FROM sessions WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if not s or s["goal_status"] != "running" or not s["goal_text"]:
-                return
-            objective = s["goal_text"]
-            iteration = (s["goal_iteration"] or 0) + 1
-            max_iter = s["goal_max"] or 20
-            status = parse_goal_status(answer)
-            if status == "DONE":
-                new_status = "done"
-            elif status == "BLOCKED":
-                new_status = "blocked"
-            elif iteration >= max_iter:
-                new_status = "capped"
-            else:
-                new_status = "running"
-            # Guarded: a concurrent cancel_goal (request thread, separate connection)
-            # may have set goal_status terminal between the read above and here.
-            # Only advance from 'running'; if we lost the race, don't resurrect the
-            # goal or spawn another turn.
-            advanced = db.execute(
-                "UPDATE sessions SET goal_iteration = ?, goal_status = ? WHERE id = ? AND goal_status = 'running'",
-                (iteration, new_status, session_id),
-            ).rowcount > 0
-            if not advanced:
-                return
-            add_event(
-                int(run["id"]),
-                session_id,
-                run.get("project_id"),
-                "goal.update",
-                {"status": new_status, "iteration": iteration, "max": max_iter, "objective": objective},
-            )
-            if new_status == "running":
-                cur = db.execute(
-                    "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home) "
-                    "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
-                    (
-                        session_id,
-                        run.get("project_id"),
-                        run["user_id"],
-                        run["profile_id"],
-                        run["runner_id"],
-                        build_goal_prompt(objective, False),
-                        run.get("model"),
-                        run.get("hermes_home"),
-                    ),
-                )
-                add_event(int(cur.lastrowid), session_id, run.get("project_id"), "run.queued", {"runner": run["runner_id"], "goal": True})
-
     def advance_job(
         self,
         run: dict[str, Any],
@@ -88,8 +28,8 @@ class RunAdvancers:
     ) -> None:
         """After a workflow-job step run completes: record its output, then either
         enqueue the next step (same session/profile, so context carries) or move the
-        job to 'review' when the last step is done. Mirrors advance_goal but driven
-        by a fixed step list instead of agent self-judgment."""
+        job to 'review' when the last step is done. Driven by a fixed step list
+        instead of agent self-judgment."""
         db = self.app.state.worker_db
         session_id = int(run["session_id"])
         with self.app.state.db_lock:

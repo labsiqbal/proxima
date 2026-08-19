@@ -449,13 +449,6 @@ class RunCreateRequest(BaseModel):
     project_slug: str | None = None
 
 
-class GoalRequest(BaseModel):
-    objective: str = Field(min_length=1)
-    profile_id: int | None = None
-    model: str | None = None
-    max_iter: int = Field(default=20, ge=1, le=100)
-
-
 class MessageReviewCreateRequest(BaseModel):
     reviewer_profile_id: int | None = None
 

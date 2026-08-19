@@ -708,13 +708,6 @@ def register(app, deps):
                             ),
                         ) from exc
                     try:
-                        from ..code_graph_lifecycle import notify_task_merged
-                        notify_task_merged(app, merged)
-                    except Exception:
-                        logging.getLogger("proxima.work").exception(
-                            "Code graph post-merge hook failed (job stays merged)"
-                        )
-                    try:
                         repo_remote.push_after_merge(db(), merged)
                     except Exception:
                         logging.getLogger("proxima.work").exception(

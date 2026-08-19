@@ -28,7 +28,7 @@ describe('MEDIA_COMMAND_RE', () => {
   })
 
   it('does not swallow local or unrelated commands', () => {
-    for (const command of ['/help', '/status', '/new', '/goal ship it', '/videos', '/imagery']) {
+    for (const command of ['/help', '/status', '/new', '/project web', '/videos', '/imagery']) {
       expect(MEDIA_COMMAND_RE.test(command)).toBe(false)
     }
   })

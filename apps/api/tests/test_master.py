@@ -203,10 +203,6 @@ def test_generic_run_producers_refuse_the_master_session(tmp_path: Path):
             json={"message": "Bypass the Master boundary"},
         ),
         client.post(
-            f"/api/sessions/{session_id}/goal",
-            json={"objective": "Bypass the Master boundary"},
-        ),
-        client.post(
             f"/api/sessions/{session_id}/wiki-note/draft",
             json={},
         ),
@@ -220,7 +216,7 @@ def test_generic_run_producers_refuse_the_master_session(tmp_path: Path):
         ),
     ]
 
-    assert [response.status_code for response in responses] == [409] * 6
+    assert [response.status_code for response in responses] == [409] * 5
     assert (
         app.state.db.execute(
             "SELECT COUNT(*) FROM messages WHERE session_id = ?",
@@ -235,11 +231,6 @@ def test_generic_run_producers_refuse_the_master_session(tmp_path: Path):
         ).fetchone()[0]
         == before["runs"]
     )
-    goal = app.state.db.execute(
-        "SELECT goal_text, goal_status FROM sessions WHERE id = ?",
-        (session_id,),
-    ).fetchone()
-    assert dict(goal) == {"goal_text": None, "goal_status": None}
 
 
 def test_master_focus_is_versioned_durable_and_pending_until_turn_closes(

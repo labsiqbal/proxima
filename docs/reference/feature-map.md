@@ -69,7 +69,7 @@ The primary gate. Everything reachable from a chat. This is the surface that kee
 | Distill to wiki | active | `routes/chat.py` (`wiki_note_draft/commit`), `wiki_memory.py` | `ChatScreen.tsx`, `WikiNotePreview.tsx` | wiki |
 | Distill to workflow | active | `routes/chat.py` (`promote_workflow`), `workflows.py` | `ConvertToWorkflowButton.tsx` | workflows |
 | Workflow iterate / Run recipe | active | `routes/chat.py` (instant_result branch) | `ChatScreen.tsx`, `IterateStage.tsx` | workflows |
-| **Goal loop** (`/goal`) | **risk** | `routes/chat.py` (`start_goal`/`cancel_goal`), `goal_loop.py` | `ChatScreen.tsx` (goalBanner) | run lifecycle |
+| ~~Goal loop~~ — **removed 2026-08-19** (`/goal`, `goal_loop.py`, `start_goal`/`cancel_goal`; superseded by plan/jobs + Master) | — | — | — | — |
 | Model / profile picker | active | `routes/chat.py` (`update_session`) | `ChatScreen.tsx`, `api/sessions.ts` | profiles/runners |
 | Session create / list / search | active | `routes/chat.py` (`create_session`/`list_sessions`/`search`) | `ChatScreen.tsx`, `SearchModal.tsx` | projects, tasks |
 | Retry / edit message | dead | — | — (not in ChatThread) | Validate sidecar |
@@ -79,7 +79,6 @@ The primary gate. Everything reachable from a chat. This is the surface that kee
 
 - *Brainstorm* — setup publishes children before `child_run_ids` is persisted → synthesis can fire after one child; double-writer on `child_run_ids` can be overwritten.
 - *Cancel run* — runs on the request thread with no `db_lock`/transaction, races the worker → a cancelled collaboration can keep running and flip back to `done`.
-- *Goal loop* — advance-vs-cancel TOCTOU: advancer reads `goal_status='running'` then writes blind, can overwrite a concurrent cancel and spawn one extra turn.
 - *Validate sidecar* — schema `mode` allows `validate|brainstorm|debate|compare` but UI only sends `validate`; the other three are dead.
 - *Session list* — `list_sessions` self-heals orphan task threads (evidence the `task_id` invariant is expected to break); the `job_id IS NULL` filter means the jobs feature decides what shows in the main chat list.
 - `sessions.mode` values: `chat` (main chat, the only mode `list_sessions` returns) · `master` (built-in orchestrator desk, server-created and excluded) · `design` (Design Studio) · `video` is **not** a real mode (schema forbids it; a defensive filter only). Task / workflow-iterate / job threads are distinguished by the `workflow_id` / `job_id` columns, not `mode` - all excluded from the main chat list.

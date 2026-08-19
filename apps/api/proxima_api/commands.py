@@ -35,7 +35,6 @@ COMMANDS: tuple[CommandDefinition, ...] = (
     CommandDefinition("/session", "Show current session context", "Session", "proxima"),
     CommandDefinition("/project", "Show or select project context", "Project", "proxima"),
     CommandDefinition("/runner", "Show or switch active runner", "Runner", "proxima"),
-    CommandDefinition("/goal", "Autonomous goal loop — agent works across turns until done", "Session", "proxima"),
     CommandDefinition("/masterplan", "Turn a product idea into an execution-ready masterplan package", "Planning", "proxima", skill_id=MASTERPLAN_SKILL_ID),
     CommandDefinition("/image", "Generate an image with the selected image provider (Settings → Image generation)", "Media", "proxima"),
     CommandDefinition("/video", "Generate a video with the selected video provider (Settings → Video generation)", "Media", "proxima"),

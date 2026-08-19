@@ -3,7 +3,7 @@ import { api } from './client'
 export type Dashboard = {
   counts: { projects: number; chats: number; activeRuns: number }
   jobsByStatus?: { queued: number; running: number; review: number; done: number }
-  recent: { id: number; title: string; workflow_id: number | null; updated_at: string; project_slug: string | null; goal_status?: string | null; last_run_status?: string | null; mode?: string | null }[]
+  recent: { id: number; title: string; workflow_id: number | null; updated_at: string; project_slug: string | null; last_run_status?: string | null; mode?: string | null }[]
   activeSessions: { id: number; title: string; workflow_id: number | null; updated_at: string; project_slug: string | null; last_active_at: string; mode?: string | null }[]
   projects: { slug: string; name: string; visibility: string; chats: number; last_activity: string | null }[]
   workflows: { id: number; name: string; category: string; steps: number }[]

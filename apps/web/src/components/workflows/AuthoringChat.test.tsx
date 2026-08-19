@@ -46,7 +46,7 @@ describe('AuthoringChat', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.clear()
-    vi.mocked(listMessages).mockResolvedValue({ messages: [], goal: null })
+    vi.mocked(listMessages).mockResolvedValue({ messages: [] })
     vi.mocked(createRun).mockResolvedValue({ run_id: 9, session_id: 5, status: 'queued' } as never)
     restoreMock.mockResolvedValue({ events: [], lastRun: null, running: false, completed: false })
   })
@@ -170,7 +170,6 @@ describe('AuthoringChat', () => {
     })
     vi.mocked(listMessages).mockResolvedValue({
       messages: [{ id: 1, role: 'user', content: 'draw it', run_id: 42 }],
-      goal: null,
     })
 
     render(
@@ -212,7 +211,6 @@ describe('AuthoringChat', () => {
           content: 'Done.\n<workflow-graph>{"graph":{"nodes":[{"id":"a","name":"A","instruction":"do"}],"edges":[]}}</workflow-graph>',
         },
       ],
-      goal: null,
     })
 
     render(
@@ -250,7 +248,6 @@ describe('AuthoringChat', () => {
         { id: 1, role: 'user', content: 'draw', run_id: 7 },
         { id: 2, role: 'assistant', run_id: 7, content: '<workflow-graph>{"nodes":[{"id":"a","instruction":"x"}]}</workflow-graph>' },
       ],
-      goal: null,
     })
 
     render(

@@ -70,7 +70,7 @@ def _permission_timeout_outcome(options: list[dict[str, Any]]) -> dict[str, Any]
     privileged action (the user opted into interactive review by turning OFF
     auto-approve; "no answer" should never silently become "yes"). Set
     PROXIMA_ACP_TIMEOUT_ACTION=allow to restore the old auto-allow-once
-    behavior for a fully autonomous goal loop you trust."""
+    behavior for a fully autonomous run you trust."""
     action = os.environ.get("PROXIMA_ACP_TIMEOUT_ACTION", "cancel").strip().lower()
     if action in ("allow", "allow_once", "auto"):
         allow = next(

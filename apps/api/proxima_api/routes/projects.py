@@ -54,53 +54,6 @@ def register(app, deps):
     db = deps["db"]
     cfg = deps["cfg"]
 
-    def _notify_code_graphs(
-        *,
-        owner_user_id: int,
-        container_slug: str,
-        project_id: int,
-        added_rels: list[str] | None = None,
-    ) -> None:
-        """Enqueue Code graph builds for newly registered Areas (Group 10)."""
-        lifecycle = getattr(app.state, "code_graph_lifecycle", None)
-        if lifecycle is None:
-            return
-        try:
-            if added_rels is not None:
-                if not added_rels:
-                    return
-                rows = (
-                    db()
-                    .execute(
-                        "SELECT id FROM project_areas "
-                        "WHERE project_id = ? AND kind = 'code' AND source != 'excluded' "
-                        "AND rel_path IN (" + ",".join("?" * len(added_rels)) + ")",
-                        (project_id, *added_rels),
-                    )
-                    .fetchall()
-                )
-            else:
-                rows = (
-                    db()
-                    .execute(
-                        "SELECT id FROM project_areas "
-                        "WHERE project_id = ? AND kind = 'code' AND source != 'excluded'",
-                        (project_id,),
-                    )
-                    .fetchall()
-                )
-            if not rows:
-                return
-            lifecycle.on_code_areas_registered(
-                owner_user_id=owner_user_id,
-                container_slug=container_slug,
-                area_ids=[int(row["id"]) for row in rows],
-            )
-        except Exception:
-            logging.getLogger("proxima.projects").exception(
-                "Code graph registration hook failed (non-fatal)"
-            )
-
     def _notify_knowledge_graph(
         *,
         owner_user_id: int,
@@ -373,7 +326,7 @@ def register(app, deps):
             container_registry.container_root(registered)
             container_registry.settle_container_ops(db(), pid, ops_path=ops_choice)
             container_registry.container_root(registered)
-            summary = sync_code_areas(db(), pid, target)
+            sync_code_areas(db(), pid, target)
             # Seed the per-project layout map from the settled Ops path
             # (prune C4): zero-write detection of where this folder actually
             # keeps its wiki/artifacts/scripts/uploads.
@@ -391,12 +344,6 @@ def register(app, deps):
                     slug,
                     json.dumps({"path": str(target), "mkdir": made_dir}),
                 ),
-            )
-            _notify_code_graphs(
-                owner_user_id=int(user["id"]),
-                container_slug=slug,
-                project_id=int(pid),
-                added_rels=list(summary.get("added") or []),
             )
             _notify_knowledge_graph(
                 owner_user_id=int(user["id"]),
@@ -453,17 +400,11 @@ def register(app, deps):
         )
         project_id = cur.lastrowid
         ensure_ops_area(db(), project_id)
-        summary = sync_code_areas(db(), project_id, path)
+        sync_code_areas(db(), project_id, path)
         container_registry.refresh_registry_projection(db(), project_id)
         db().execute(
             "INSERT INTO audit_log(actor_user_id, action, target_type, target_id) VALUES (?, 'project.create', 'project', ?)",
             (user["id"], payload.slug),
-        )
-        _notify_code_graphs(
-            owner_user_id=int(user["id"]),
-            container_slug=payload.slug,
-            project_id=int(project_id),
-            added_rels=list(summary.get("added") or []),
         )
         _notify_knowledge_graph(
             owner_user_id=int(user["id"]),
@@ -903,13 +844,6 @@ def register(app, deps):
             except Exception:
                 db().execute("ROLLBACK")
                 raise
-        if area_id is not None:
-            _notify_code_graphs(
-                owner_user_id=int(user["id"]),
-                container_slug=slug,
-                project_id=int(project["id"]),
-                added_rels=[rel],
-            )
         return {"id": area_id, "rel_path": rel, "source": "manual"}
 
     @app.patch("/api/projects/{slug}/areas/{area_id}")
@@ -1021,12 +955,6 @@ def register(app, deps):
             # linked folder from a detection request (prune C2).
             ensure_ops_area(db(), project["id"], rel_path=".")
             summary = sync_code_areas(db(), project["id"], project["path"])
-        _notify_code_graphs(
-            owner_user_id=int(user["id"]),
-            container_slug=slug,
-            project_id=int(project["id"]),
-            added_rels=list(summary.get("added") or []),
-        )
         return {
             **_with_remotes(project, areas_payload(db(), project["id"])),
             "detect": summary,

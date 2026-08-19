@@ -313,13 +313,6 @@ export type ChatMessage = {
 		subject_container_id: number | null;
 	};
 };
-// Autonomous goal loop state for a session.
-export type GoalState = {
-	objective: string;
-	status: "running" | "done" | "blocked" | "capped" | "cancelled" | string;
-	iteration: number;
-	max: number;
-};
 export type RunEvent = {
 	id: number;
 	seq: number;

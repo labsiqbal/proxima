@@ -285,11 +285,6 @@ const fmtDur = (s: number): string => {
 	const m = Math.floor(s / 60);
 	return m ? `${m}m ${s % 60}s` : `${s}s`;
 };
-// Hide the goal-loop sentinel ("GOAL_STATUS: CONTINUE") from the chat — it's a
-// control signal for Proxima, not content for the user.
-const stripGoalStatus = (s: string): string =>
-	s.replace(/\n*GOAL_STATUS:[\s\S]*$/i, "").trimEnd();
-
 // A design-chat reply embeds the whole scene as <design-scene>{…}</design-scene>.
 // If such a session ever renders in the main chat (e.g. opened from Home activity),
 // strip that block so the raw JSON never leaks — including a still-forming block
@@ -300,7 +295,7 @@ const stripDesignScene = (s: string): string =>
 		.replace(/<design-scene[^>]*>[\s\S]*$/i, "")
 		.trimEnd();
 const cleanAssistant = (s: string): string =>
-	stripRunnerPreamble(stripDesignScene(stripGoalStatus(s)));
+	stripRunnerPreamble(stripDesignScene(s));
 
 function parseChoices(content: string): string[] {
 	const lines = content

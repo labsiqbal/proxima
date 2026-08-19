@@ -699,7 +699,10 @@ def test_exception_finalizer_does_not_overwrite_concurrent_cancel(tmp_path):
     assert not any(m["role"] == "error" for m in msgs)
 
 
-def _goal_app(tmp_path):
+def test_cancel_during_post_prompt_window_is_not_resurrected(tmp_path):
+    # The user cancels during the post-prompt auto-title await (a ~30s window).
+    # The run must stay 'cancelled' (not resurrected to 'completed') and emit no
+    # run.completed.
     app = create_app(
         {
             "database_path": str(tmp_path / "proxima.db"),
@@ -713,20 +716,8 @@ def _goal_app(tmp_path):
     tok = c.post("/auth/auto").json()["token"]
     h = {"Authorization": f"Bearer {tok}"}
     sess = c.post("/api/sessions", headers=h, json={"title": "g"}).json()
-    pid = c.get("/api/profiles", headers=h).json()["profiles"][0]["id"]
-    c.post(
-        f"/api/sessions/{sess['id']}/goal",
-        headers=h,
-        json={"objective": "do x", "max_iter": 5, "profile_id": pid},
-    )
-    return app, c, h, sess["id"]
-
-
-def test_cancel_during_post_prompt_window_is_not_resurrected_and_stops_goal(tmp_path):
-    # The user cancels during the post-prompt auto-title await (a ~30s window).
-    # The run must stay 'cancelled' (not resurrected to 'completed'), emit no
-    # run.completed, and — critically — the goal loop must NOT enqueue another turn.
-    app, c, h, sid = _goal_app(tmp_path)
+    sid = sess["id"]
+    c.post(f"/api/sessions/{sid}/runs", headers=h, json={"message": "hi"})
     run = app.state.worker.claim_run()
     rid = run["id"]
 
@@ -744,51 +735,24 @@ def test_cancel_during_post_prompt_window_is_not_resurrected_and_stops_goal(tmp_
     assert c.get(f"/api/runs/{rid}", headers=h).json()["status"] == "cancelled"
     events = c.get(f"/api/sessions/{sid}/events", headers=h).json()["events"]
     assert not any(e["type"] == "run.completed" for e in events)
-    # no continuation turn was enqueued
-    n = app.state.worker_db.execute(
-        "SELECT COUNT(*) AS c FROM runs WHERE session_id = ?", (sid,)
-    ).fetchone()["c"]
-    assert n == 1
-
-
-def test_cancel_goal_marks_active_run_cancelled(tmp_path):
-    # cancel_goal must set the queued/running run to 'cancelled' so claim_run
-    # won't execute one more goal turn after the user cancelled.
-    app, c, h, sid = _goal_app(tmp_path)
-    c.post(f"/api/sessions/{sid}/goal/cancel", headers=h)
-    last = app.state.worker_db.execute(
-        "SELECT status FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1", (sid,)
-    ).fetchone()
-    assert last["status"] == "cancelled"
-    assert app.state.worker.claim_run() is None
-
-
-def test_cancel_goal_cancels_all_queued_session_runs(tmp_path):
-    # If multiple goal/chat turns were queued before the user hit Cancel, none of
-    # them should survive and execute after the goal is cancelled.
-    app, c, h, sid = _goal_app(tmp_path)
-    pid = c.get("/api/profiles", headers=h).json()["profiles"][0]["id"]
-    c.post(
-        f"/api/sessions/{sid}/goal",
-        headers=h,
-        json={"objective": "do y", "max_iter": 5, "profile_id": pid},
-    )
-
-    c.post(f"/api/sessions/{sid}/goal/cancel", headers=h)
-
-    statuses = [
-        r["status"]
-        for r in app.state.worker_db.execute(
-            "SELECT status FROM runs WHERE session_id = ? ORDER BY id",
-            (sid,),
-        ).fetchall()
-    ]
-    assert statuses == ["cancelled", "cancelled"]
-    assert app.state.worker.claim_run() is None
 
 
 def test_late_stream_events_after_cancel_are_ignored(tmp_path):
-    app, c, h, sid = _goal_app(tmp_path)
+    app = create_app(
+        {
+            "database_path": str(tmp_path / "proxima.db"),
+            "workspace_root": str(tmp_path / "ws"),
+            "projectctl_path": "/usr/bin/true",
+            "start_worker": False,
+        }
+    )
+    app.state.acp_manager = FakeAcpManager("stream")
+    c = TestClient(app)
+    tok = c.post("/auth/auto").json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    sess = c.post("/api/sessions", headers=h, json={"title": "g"}).json()
+    sid = sess["id"]
+    c.post(f"/api/sessions/{sid}/runs", headers=h, json={"message": "hi"})
     run = app.state.worker.claim_run()
     rid = run["id"]
     app.state.worker_db.execute(
@@ -804,7 +768,6 @@ def test_late_stream_events_after_cancel_are_ignored(tmp_path):
 
     events = c.get(f"/api/sessions/{sid}/events", headers=h).json()["events"]
     assert [e["type"] for e in events if e["run_id"] == rid] == [
-        "goal.update",
         "run.queued",
         "run.started",
         "run.cancelled",

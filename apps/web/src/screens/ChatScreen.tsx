@@ -3,12 +3,8 @@ import {
 	createRun,
 	cancelRun,
 	listEvents,
-	startGoal,
-	cancelGoal,
 } from "../api/runs";
 import type { PromptMode } from "../api/runs";
-import { getGoalMaxIter } from "../lib/goal";
-import type { GoalState } from "../types";
 import {
 	createSession,
 	listMessages,
@@ -59,8 +55,8 @@ export const AGENT_PICKER_LOCKED_REASON =
 
 /**
  * Agents dropdown stays locked while this session has active work — the same
- * `busyRun` truth that drives Cancel run (local send, goal-loop next turn, or
- * reconnect restore of a still-running session) — and during the optimistic
+ * `busyRun` truth that drives Cancel run (local send or reconnect restore of a
+ * still-running session) — and during the optimistic
  * send that precedes it, when switching agents would misroute the new run.
  */
 export function isAgentPickerLocked(
@@ -134,7 +130,6 @@ export function ChatScreen(props: {
 	runRecipeInstantResult?: string;
 }) {
 	const [messages, setMessages] = React.useState<ChatMessage[]>([]);
-	const [goal, setGoal] = React.useState<GoalState | null>(null);
 	const [skillSlashNames, setSkillSlashNames] = React.useState<string[]>([]);
 	const onCatalog = React.useCallback(
 		(commands: Array<{ name: string; skillId?: string | null }>) => {
@@ -184,7 +179,7 @@ export function ChatScreen(props: {
 	const onEventRef = React.useRef<(e: RunEvent) => void>(() => {});
 	// The shared engine owns the SSE subscription, delta coalescing → events list, and
 	// busyRun (+ ref) with reconnect-on-open. This surface layers only its control-event
-	// reactions (goal loop, terminal → reload) on top.
+	// reactions (terminal → reload) on top.
 	const {
 		events,
 		setEvents,
@@ -260,7 +255,6 @@ export function ChatScreen(props: {
 					setMessages([]);
 					setEvents([]);
 					setBusyRun(null);
-					setGoal(null);
 				}
 				return;
 			}
@@ -278,7 +272,6 @@ export function ChatScreen(props: {
 				return;
 			setMessages(body.messages);
 			setEvents(r.events);
-			setGoal(body.goal || null);
 			// Baseline the wiki-draft watcher to the highest loaded id so an OLD draft event
 			// doesn't re-pop the "Save to wiki" modal on every open — only a fresh one should.
 			seenDraftId.current = r.events.reduce(
@@ -293,28 +286,9 @@ export function ChatScreen(props: {
 
 	// Control-event reactions only — deltas and the events list are the engine's job.
 	const onEvent = (event: RunEvent) => {
-		if (event.type === "goal.update") {
-			setGoal(
-				(prev) =>
-					({
-						objective: prev?.objective || "",
-						iteration: prev?.iteration || 0,
-						max: prev?.max || 20,
-						...(event.payload as object),
-					}) as GoalState,
-			);
-		}
-		// A goal loop auto-enqueues its next turn; follow it live so the stream continues
-		// seamlessly across iterations instead of going blank.
-		if (
-			event.type === "run.queued" &&
-			(event.payload as { goal?: boolean })?.goal
-		) {
-			setBusyRun(event.run_id);
-		}
 		// Only the ACTIVE run's terminal event clears the loading state. The stream replays
 		// old runs' terminal events on reconnect; this guard stops them clobbering a
-		// restored/next busyRun (a goal loop may have already moved busyRun to run B).
+		// restored/next busyRun.
 		if (
 			["run.completed", "run.failed", "run.cancelled"].includes(event.type) &&
 			event.run_id === busyRunRef.current
@@ -438,60 +412,6 @@ export function ChatScreen(props: {
 							content: `${name} is managed by Proxima UI, not raw chat.`,
 						},
 					]);
-					return;
-				}
-				if (name === "/goal") {
-					const arg = trimmed.split(/\s+/).slice(1).join(" ").trim();
-					if (!arg) {
-						setMessages((current) => [
-							...current,
-							{
-								role: "system",
-								content:
-									"Usage: /goal <objective> — the agent works autonomously across turns until it reports the goal done (or needs your input). Stop anytime.",
-							},
-						]);
-						return;
-					}
-					const session = await ensureSession(arg);
-					if (
-						!mountedRef.current ||
-						seq !== actionSeq.current ||
-						activeSessionIdRef.current !== session.id
-					)
-						return;
-					setMessages((current) => [
-						...current,
-						{ role: "user", content: `🎯 Goal: ${arg}` },
-					]);
-					const maxIter = getGoalMaxIter();
-					const r = await startGoal(props.token, session.id, {
-						objective: arg,
-						profile_id: props.activeProfile?.id || null,
-						model: props.activeProfile?.default_model || null,
-						max_iter: maxIter,
-					});
-					if (
-						!mountedRef.current ||
-						seq !== actionSeq.current ||
-						activeSessionIdRef.current !== session.id
-					)
-						return;
-					setBusyRun(r.run_id);
-					setGoal({
-						objective: arg,
-						status: "running",
-						iteration: 0,
-						max: maxIter,
-					});
-					const eventBody = await listEvents(props.token, session.id);
-					if (
-						mountedRef.current &&
-						seq === actionSeq.current &&
-						activeSessionIdRef.current === session.id
-					)
-						setEvents(eventBody.events);
-					await props.onRefresh();
 					return;
 				}
 				setMessages((current) => [
@@ -662,23 +582,6 @@ export function ChatScreen(props: {
 		[],
 	);
 
-	async function stopGoal() {
-		if (!activeSession) return;
-		const runId = busyRun;
-		const seq = ++actionSeq.current;
-		try {
-			await cancelGoal(props.token, activeSession.id);
-			if (!mountedRef.current || seq !== actionSeq.current) return;
-			setGoal((g) => (g ? { ...g, status: "cancelled" } : g));
-			if (runId != null) setBusyRun((cur) => (cur === runId ? null : cur));
-			await loadMessages(activeSession.id);
-			window.dispatchEvent(new CustomEvent("proxima:files-changed"));
-		} catch (err) {
-			if (mountedRef.current && seq === actionSeq.current)
-				setError(String(err));
-		}
-	}
-
 	async function stopRun() {
 		if (!busyRun || !activeSession) return;
 		const runId = busyRun;
@@ -694,31 +597,6 @@ export function ChatScreen(props: {
 				setError(String(err));
 		}
 	}
-
-	const goalBanner =
-		goal && (goal.status === "running" || goal.status === "blocked") ? (
-			<div className={`goal-banner ${goal.status}`}>
-				<span className="goal-dot" />
-				<div className="goal-text">
-					<strong>
-						Goal{goal.status === "blocked" ? " · needs your input" : ""}
-					</strong>
-					<span>{goal.objective}</span>
-				</div>
-				<span className="goal-iter">
-					{goal.iteration}/{goal.max}
-				</span>
-				{goal.status === "running" && (
-					<button
-						className="ghost-button"
-						onClick={() => void stopGoal()}
-						title="Stop the goal loop"
-					>
-						Stop
-					</button>
-				)}
-			</div>
-		) : null;
 
 	const controls = (
 		<div className="chat-controls">
@@ -828,7 +706,6 @@ export function ChatScreen(props: {
 					{wikiNotice}
 				</div>
 			)}
-			{goalBanner}
 			<ChatThread
 				key={workChat.key ?? "new"}
 				messages={messages}

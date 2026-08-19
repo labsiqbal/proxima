@@ -750,25 +750,15 @@ runtime dir (`<workspace_root>/graphs/container-<id>/knowledge|code-area-<id>/`)
 owner's repos (prune C2). Legacy in-Area `graphify-out/` leftovers are ignored
 by freshness fingerprints and knowledge walks.
 
-#### Code graph lifecycle (Group 10)
+#### Code graph lifecycle (Group 10) — removed 2026-08-19
 
-Migration 36 adds Code lifecycle columns on `graph_states`.
-`CodeGraphLifecycle` owns Code graph freshness only:
-
-| Trigger | Action |
-|---|---|
-| repo Area registered | ensure state row + enqueue full build |
-| repo Task merged | mark that Area `stale` immediately, enqueue incremental when safe |
-| external HEAD / tracked fingerprint | scheduled audit marks stale + enqueues full rebuild |
-| stable dirty tracked working tree | debounce, then mark stale + enqueue |
-| tool-version / history / incremental failure | full rebuild |
-
-Incremental rebuilds use changed-file extraction plus Graphify `build_merge` when
-the recorded base is an ancestor of HEAD and tool versions match; otherwise a full
-rebuild runs. Rebuild workers never publish from a Task worktree. A background tick
-(when Master is enabled) drains the `queued` Code rows, runs the dirty-tree debounce,
-and periodically audits only already-registered Code graph Areas so unrelated
-Containers are not scanned.
+The `CodeGraphLifecycle` background machinery (auto-build on Area registration,
+stale-on-merge, scheduled audits, dirty-tree debounce, tick worker) is removed.
+Code graphs are built or refreshed only via explicit
+`POST /api/containers/{slug}/graphs/rebuild` (`kind="code"`); `graph_states` rows
+materialize as `missing`/`stale` until then. Publication robustness (last-good
+bytes, atomic swap, journal) is unchanged. The knowledge graph lifecycle below is
+unaffected.
 
 Repo Task-agent capability activation injects a server-managed
 `proxima-code-graph` MCP entry (`graphify_area_mcp`) fixed to that Task's selected
@@ -1290,12 +1280,7 @@ original in `message_reviews.source_original_content`, and can restore it. `Ask
 source to merge` is still sidecar-only: the source profile produces a better
 candidate, then the user decides whether to replace the visible answer.
 
-### 4. Goal loop (multi-step autonomy)
-
-`POST /api/sessions/{id}/goal` sets an objective on the session (`sessions.goal_*`).
-After each run the advance hook feeds prior-step context back in and starts the next
-run, repeating until the agent reports done/blocked or `goal_max` iterations is hit.
-Cancel with `/goal/cancel`.
+### 4. (removed — goal loop; see CAPABILITIES "Removed")
 
 ### 5. Chat → Wiki / Chat → Workflow (distillation)
 

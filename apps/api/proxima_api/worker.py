@@ -1,11 +1,11 @@
 """Run worker for the Proxima API.
 
-RunWorker executes agent runs (over ACP), advances autonomous goal loops and
-workflow jobs, and finalizes/cancels runs. Self-contained — it reaches shared
+RunWorker executes agent runs (over ACP), advances workflow jobs, and
+finalizes/cancels runs. Self-contained — it reaches shared
 state via app.state (config, worker_db, db_lock, hub, acp_manager), not via
-create_app closures. EventHub (event_hub.py), goal-loop helpers (goal_loop.py),
+create_app closures. EventHub (event_hub.py),
 artifact scanning (artifacts.py), reaper/watchdog logic (run_reaper.py),
-post-run summary/logging helpers (run_summaries.py), and goal/job advancement
+post-run summary/logging helpers (run_summaries.py), and job advancement
 (run_advancers.py) were extracted into their own modules.
 """
 
@@ -575,9 +575,6 @@ class RunWorker:
                 payload=payload,
             )
         return event_id
-
-    def _advance_goal(self, run: dict[str, Any], answer: str) -> None:
-        self.advancers.advance_goal(run, answer, self.add_event)
 
     def _advance_job(self, run: dict[str, Any], answer: str) -> None:
         if run.get("kind") == GRAPH_NODE_RUN_KIND:
@@ -1262,7 +1259,7 @@ class RunWorker:
         holds db_lock and has already marked the timed-out run failed and salvaged
         its streamed text.
 
-        Returns ``{}`` when this run is not a continuable job turn (chat, goal,
+        Returns ``{}`` when this run is not a continuable job turn (chat,
         draft, and other non-job runs keep their pre-slice-5 timeout behavior),
         ``{"capped": True, "limit": n}`` when the chain has used all its automatic
         continuations (the caller then fails the job loudly), or the enqueued
@@ -2324,7 +2321,7 @@ class RunWorker:
                 # Finalize atomically: only complete a run that's still 'running'. If the
                 # user cancelled during the post-prompt awaits (auto-title can take ~30s),
                 # the cancel set status='cancelled' — don't resurrect it to 'completed',
-                # and crucially don't advance the goal/job loop (which would keep the agent
+                # and crucially don't advance the job loop (which would keep the agent
                 # working after the user pressed Cancel).
                 with self.app.state.db_lock:
                     completed = (
@@ -2343,14 +2340,7 @@ class RunWorker:
                             {"stop_reason": stop_reason},
                         )
                 if not completed:
-                    return  # cancelled mid-window — stop here; do not advance goal/job
-                # Autonomous goal loop: enqueue the next turn or finish the goal. Best-effort.
-                try:
-                    self._advance_goal(run, answer)
-                except Exception:
-                    logging.getLogger("proxima.worker").exception(
-                        "goal advance failed (non-fatal)"
-                    )
+                    return  # cancelled mid-window — stop here; do not advance the job
                 # Workflow job: record this step's output and enqueue the next (or finish). Best-effort.
                 try:
                     self._advance_job(run, answer)

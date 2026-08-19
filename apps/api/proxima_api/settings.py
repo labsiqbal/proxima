@@ -77,12 +77,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Semantic model egress defaults off. Knowledge and Code extraction are
     # local-structural only; cloud credentials never enable egress by themselves.
     "graph_semantic_egress_enabled": False,
-    # Group 10 Code graph lifecycle: background drain/audit/debounce cadence.
-    # Registered here and clamped in normalize_config; deliberately not wired to
-    # env vars - tune them via the config dict only (S3 note).
-    "code_graph_tick_seconds": 5,
-    "code_graph_audit_seconds": 300,
-    "code_graph_dirty_debounce_seconds": 15,
     # Group 11 Knowledge graph lifecycle + context router.
     "knowledge_graph_tick_seconds": 5,
     "knowledge_graph_audit_seconds": 300,
@@ -139,15 +133,6 @@ def normalize_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg["manage_os_acl"] = bool(cfg.get("manage_os_acl"))
     cfg["graph_semantic_egress_enabled"] = _bool_flag(
         cfg.get("graph_semantic_egress_enabled")
-    )
-    cfg["code_graph_tick_seconds"] = max(
-        1, int(cfg.get("code_graph_tick_seconds") or 5)
-    )
-    cfg["code_graph_audit_seconds"] = max(
-        30, int(cfg.get("code_graph_audit_seconds") or 300)
-    )
-    cfg["code_graph_dirty_debounce_seconds"] = max(
-        1, int(cfg.get("code_graph_dirty_debounce_seconds") or 15)
     )
     cfg["knowledge_graph_tick_seconds"] = max(
         1, int(cfg.get("knowledge_graph_tick_seconds") or 5)

@@ -1388,13 +1388,6 @@ def register(app, deps):
                         detail=f"merge blocked - plan stays in review: {exc}",
                     ) from exc
                 try:
-                    from ..code_graph_lifecycle import notify_task_merged
-                    notify_task_merged(app, merged)
-                except Exception:
-                    logging.getLogger("proxima.graph").exception(
-                        "Code graph post-merge hook failed (plan stays merged)"
-                    )
-                try:
                     repo_remote.push_after_merge(db(), merged)
                 except Exception:
                     logging.getLogger("proxima.graph").exception(

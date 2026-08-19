@@ -52,10 +52,10 @@ migrations in `migrations.py`. See [database.md](database.md) for the full schem
   and Area scopes, runs the pinned Graphify library without a shell, validates
   staged JSON and source provenance, and publishes canonical generations
   atomically. Semantic model egress defaults off.
-- **Code graph lifecycle** (`code_graph_lifecycle.py`, `graphify_area_mcp.py`) -
-  enqueues Code rebuilds on Area registration and Task merge, audits external HEAD
-  / fingerprint drift, debounces dirty tracked trees, and injects a fixed-Area
-  Graphify MCP entry for repo Task-agents (no arbitrary `project_path`).
+- **Code graph** (`graph_context.py`, `graphify_area_mcp.py`) - explicit rebuild
+  only (the auto-build/stale-on-merge lifecycle was removed 2026-08-19); injects
+  a fixed-Area Graphify MCP entry for repo Task-agents (no arbitrary
+  `project_path`).
 - **Knowledge graph lifecycle** (`knowledge_graph_lifecycle.py`) - one Ops
   Knowledge graph per Container; allowlist-only source walk; debounce, startup
   audit, scheduled full rebuild; Ops Task completion marks only that Container

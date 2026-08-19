@@ -3,7 +3,7 @@
 export const SESSION_EVENT_TYPES = [
   'run.queued', 'run.started', 'message.delta', 'reasoning.delta', 'tool.start', 'tool.complete',
   'approval.request', 'approval.auto', 'approval.denied', 'message.complete', 'run.completed', 'run.failed', 'run.cancelled',
-  'warning', 'wiki.draft', 'workflow.draft', 'goal.update',
+  'warning', 'wiki.draft', 'workflow.draft',
   'collaboration.child.queued', 'collaboration.child.started', 'collaboration.child.delta',
   'collaboration.child.completed', 'collaboration.child.failed', 'collaboration.child.cancelled',
   'message_review.queued', 'message_review.started', 'message_review.completed',

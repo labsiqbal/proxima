@@ -266,7 +266,6 @@ export function PermissionsPanel({ token }: { token: string }) {
 }
 import { THEMES, FONTS, FONT_SIZE_MIN, FONT_SIZE_MAX, getTheme, getFont, getFontSize, applyTheme, applyFont, applyFontSize, type ThemeKey, type FontKey } from '../theme'
 import { notifySupported, notifyEnabled, notifyBlocked, notifyEnableFailureHint, enableNotifications, setNotifyPref } from '../lib/notify'
-import { getGoalMaxIter, setGoalMaxIter } from '../lib/goal'
 import { Dropdown } from '../components/ui/Dropdown'
 
 const fmtTime = (s: string) => { try { return new Date(s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z')).toLocaleString() } catch { return s } }
@@ -313,14 +312,14 @@ export type SettingsSectionKey = 'account' | 'projects' | 'master' | 'agents' | 
  */
 export const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; hint: string }[] = [
   { key: 'projects', label: 'Projects', hint: 'Link, create, rename, remove, and container settings' },
-  { key: 'agents', label: 'Agents', hint: 'Runners, goals and prompt modes' },
+  { key: 'agents', label: 'Agents', hint: 'Runners and prompt modes' },
   { key: 'master', label: 'Master', hint: 'Unattended budgets and orchestration limits' },
   { key: 'knowledge', label: 'Knowledge', hint: 'Project notes, links, graph and search' },
   { key: 'media', label: 'Media', hint: 'Image and video generation backends' },
   { key: 'remote', label: 'Remote', hint: 'Tailscale and Cloudflare setup' },
   { key: 'account', label: 'Account', hint: 'Account, appearance and notifications' },
   { key: 'diagnostics', label: 'Diagnostics', hint: 'Updates, debug logs and audit history' },
-  { key: 'help', label: 'Help', hint: 'Core tour and product chapters' },
+  { key: 'help', label: 'Help', hint: 'Core tour' },
 ]
 
 /** Work setup · Integrations · System · Help (UI Flow Q14). */
@@ -819,22 +818,7 @@ function MasterSettingsPanel({ token }: { token: string }) {
   </>
 }
 
-const HELP_CHAPTERS = [
-  { id: 'core', title: 'Primary loop', summary: 'Chat → Tasks → Workflows → Archive, with Master as the delegate side path.' },
-  { id: 'chat', title: 'Chat', summary: 'Hands-on work with one agent: send prompts, watch tools, open deliverables.' },
-  { id: 'master', title: 'Master', summary: 'Delegate outcomes; up to three workers; unattended budgets stay opt-in.' },
-  { id: 'tasks', title: 'Tasks', summary: 'Watch durable jobs run, review changes, and open task workspaces.' },
-  { id: 'workflows', title: 'Workflows', summary: 'Save plans as templates, schedule runs, and author on the graph canvas.' },
-  { id: 'artifacts', title: 'Artifacts', summary: 'The gallery of produced work, plus durable deliverables, versions, lineage, and the shared ArtifactViewer.' },
-  { id: 'design', title: 'Design', summary: 'Create and review visual scenes when Design Studio is enabled.' },
-  { id: 'projects', title: 'Projects & tools', summary: 'Linked folders, work areas, Terminal, and app Preview.' },
-  { id: 'agents', title: 'Agents', summary: 'Bring your own runner, choose profiles, models, skills, and tools.' },
-  { id: 'remote', title: 'Remote & safety', summary: 'Owner password, loopback/Tailscale posture, audit history, checkpoints, and satpam.' },
-  { id: 'settings', title: 'Settings', summary: 'Appearance, budgets, media providers, diagnostics, and update controls.' },
-] as const
-
 function HelpToursPanel({ token }: { token: string }) {
-  const [chapter, setChapter] = React.useState<(typeof HELP_CHAPTERS)[number] | null>(null)
   const [busy, setBusy] = React.useState(false)
   const replayCore = async () => {
     setBusy(true)
@@ -844,14 +828,9 @@ function HelpToursPanel({ token }: { token: string }) {
     } catch { /* Replay still opens now; completion can be persisted when the tour closes. */ }
     finally { window.dispatchEvent(new CustomEvent('proxima:tour-core')); setBusy(false) }
   }
-  const chapters = HELP_CHAPTERS
-  return <div className="panel"><div className="panel-head"><h3>Product tours</h3><span>{chapters.length} chapters</span></div>
-    <p className="muted">Start with the short core tour, then open any chapter when you need the full product map.</p>
+  return <div className="panel"><div className="panel-head"><h3>Product tours</h3></div>
+    <p className="muted">Replay the short core tour anytime.</p>
     <button type="button" className="primary-button" disabled={busy} onClick={() => void replayCore()}>{busy ? 'Opening…' : 'Replay core tour'}</button>
-    <div className="help-chapters">{chapters.map(item => {
-      return <button type="button" key={item.id} className={chapter?.id === item.id ? 'active' : ''} onClick={() => setChapter(item)}><strong>{item.title}</strong><span>{item.summary}</span></button>
-    })}</div>
-    {chapter && <article className="help-chapter" aria-live="polite"><span className="eyebrow">Chapter</span><h3>{chapter.title}</h3><p>{chapter.summary}</p><p className="muted">Use the left navigation for primary destinations. Terminal and Preview stay in the tools rail so the current workspace remains visible. Review or permission decisions always return to their owning surface through Attention.</p></article>}
   </div>
 }
 
@@ -866,7 +845,6 @@ export function SettingsScreen({ token, projects, activeProject, opsMigrationSlu
   const [notifHint, setNotifHint] = React.useState<string | null>(
     () => (notifyBlocked() ? notifyEnableFailureHint('denied') : null),
   )
-  const [goalMax, setGoalMax] = React.useState(getGoalMaxIter())
   const mountedRef = React.useRef(true)
   const notifSeq = React.useRef(0)
 
@@ -904,7 +882,6 @@ export function SettingsScreen({ token, projects, activeProject, opsMigrationSlu
     }
   }
 
-  const goalOptions = [3, 5, 8, 12, 20]
   const settingsSections = SETTINGS_SECTIONS
   const effectiveSection = settingsSections.some(section => section.key === activeSection)
     ? activeSection
@@ -945,7 +922,7 @@ export function SettingsScreen({ token, projects, activeProject, opsMigrationSlu
     ><span className="toggle-knob" aria-hidden="true" />{notifBusy ? 'Requesting…' : notif ? 'On' : notifBlocked ? 'Blocked' : 'Off'}</button>
     {notifHint && <p className="auth-error" role="alert">{notifHint}</p>}
   </> : <p className="muted">Not supported in this browser.</p>}</div>
-  const goalsPanel = <><div className="panel"><div className="panel-head"><h3>Agent goals</h3><span>/goal loop</span></div><p className="muted">Maximum autonomous iterations before a goal loop stops itself.</p><div className="seg sm">{goalOptions.map(n => <button key={n} className={goalMax === n ? 'active' : ''} onClick={() => { setGoalMaxIter(n); setGoalMax(n) }}>{n}</button>)}</div></div><TurnQuotaPanel token={token} /><SatpamPanel token={token} /><PermissionsPanel token={token} /></>
+  const agentSafetyPanel = <><TurnQuotaPanel token={token} /><SatpamPanel token={token} /><PermissionsPanel token={token} /></>
 
   const content = effectiveSection === 'account'
     ? <><ChangePasswordPanel token={token} onTokenChange={onTokenChange} />{appearancePanel}{notificationsPanel}</>
@@ -954,7 +931,7 @@ export function SettingsScreen({ token, projects, activeProject, opsMigrationSlu
     : effectiveSection === 'master'
       ? <MasterSettingsPanel token={token} />
     : effectiveSection === 'agents'
-      ? <>{onOpenProfiles && <p className="muted">This section holds runner &amp; goal settings. <button type="button" className="link-button" onClick={onOpenProfiles}>Manage agent personas, runners &amp; skills in Agents →</button></p>}<RunnersScreen token={token} runners={runners} runnerReadiness={runnerReadiness} onRefresh={onRefresh} /><CustomSkillRootsPanel token={token} /><RecommendedToolsPanel token={token} />{goalsPanel}<CollaborationSettingsPanel token={token} /></>
+      ? <>{onOpenProfiles && <p className="muted">This section holds runner settings. <button type="button" className="link-button" onClick={onOpenProfiles}>Manage agent personas, runners &amp; skills in Agents →</button></p>}<RunnersScreen token={token} runners={runners} runnerReadiness={runnerReadiness} onRefresh={onRefresh} /><CustomSkillRootsPanel token={token} /><RecommendedToolsPanel token={token} />{agentSafetyPanel}<CollaborationSettingsPanel token={token} /></>
       : effectiveSection === 'knowledge'
         ? <WikiScreen token={token} projects={projects} activeProject={activeProject} onActiveProject={onActiveProject} />
         : effectiveSection === 'media'

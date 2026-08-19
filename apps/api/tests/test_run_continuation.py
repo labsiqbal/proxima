@@ -4,7 +4,7 @@ A job turn that hits the per-turn quota is resumed, not abandoned: a continuatio
 run is enqueued in the SAME session (context carries) and - for repo jobs - the
 same worktree (files persist). The chain is capped (config `run_continuation_limit`,
 default 5); at the cap the job fails loudly / the plan pauses for review with a
-plain-language reason. Chat and goal-mode timeout behavior is unchanged.
+plain-language reason. Chat-mode timeout behavior is unchanged.
 """
 from __future__ import annotations
 
@@ -295,23 +295,6 @@ def test_chat_timeout_does_not_enqueue_a_continuation(tmp_path):
     assert len(runs) == 1
     assert _run_row(app, original["id"])["error"] == "Hermes runner timed out"
     assert app.state.acp_manager.recycled, "timeout must still recycle the wedged agent"
-
-
-def test_goal_mode_timeout_behavior_is_unchanged(tmp_path):
-    app = _app(tmp_path)
-    c = _client(app)
-    sess = c.post("/api/sessions", json={"title": "goal"}).json()
-    pid = c.get("/api/profiles").json()["profiles"][0]["id"]
-    c.post(f"/api/sessions/{sess['id']}/goal", json={"objective": "do x", "max_iter": 5, "profile_id": pid})
-
-    _execute_next(app)
-
-    runs = _session_runs(app, sess["id"])
-    assert len(runs) == 1, "goal mode gets no timeout continuation (T5: superseded, untouched)"
-    goal = app.state.db.execute(
-        "SELECT goal_status FROM sessions WHERE id = ?", (sess["id"],)
-    ).fetchone()
-    assert goal["goal_status"] == "running"  # pre-slice-5 behavior, unchanged
 
 
 # ── turn quota setting ───────────────────────────────────────────────────────

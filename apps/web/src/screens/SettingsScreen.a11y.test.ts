@@ -18,8 +18,8 @@ describe('settingsMenuItemAriaLabel', () => {
       .toBe('Account. Account, appearance and notifications')
     expect(settingsMenuItemAriaLabel('Remote', 'Tailscale and Cloudflare setup'))
       .toBe('Remote. Tailscale and Cloudflare setup')
-    expect(settingsMenuItemAriaLabel('Agents', 'Runners, goals and prompt modes'))
-      .toBe('Agents. Runners, goals and prompt modes')
+    expect(settingsMenuItemAriaLabel('Agents', 'Runners and prompt modes'))
+      .toBe('Agents. Runners and prompt modes')
   })
 
   it('returns the label alone when hint is empty', () => {

@@ -217,7 +217,7 @@ describe('MasterStateProvider', () => {
     FakeEventSource.instances = []
     vi.stubGlobal('EventSource', FakeEventSource)
     vi.mocked(getMasterDesk).mockResolvedValue(desk as never)
-    vi.mocked(listMessages).mockResolvedValue({ messages: [], goal: null })
+    vi.mocked(listMessages).mockResolvedValue({ messages: [] })
     vi.mocked(listContainers).mockResolvedValue({ containers } as never)
     vi.mocked(listContainerAreas).mockResolvedValue({
       container_id: 21,
@@ -310,7 +310,6 @@ describe('MasterStateProvider', () => {
         content: 'Arrived during bootstrap',
         run_id: 22,
       }],
-      goal: null,
     } as never)
 
     renderProvider()
@@ -789,7 +788,6 @@ describe('MasterStateProvider', () => {
         { id: 3, role: 'assistant', content: 'three' },
         { id: 1, role: 'user', content: 'one' },
       ],
-      goal: null,
     } as never)
     renderProvider()
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
@@ -1213,7 +1211,6 @@ describe('MasterStateProvider', () => {
         run_id: 40,
         created_at: '2026-07-27T10:02:00Z',
       }],
-      goal: null,
     } as never)
     vi.mocked(listEvents).mockResolvedValueOnce({ events: [] })
     act(() => source.fail())

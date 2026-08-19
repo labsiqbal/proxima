@@ -1,4 +1,4 @@
-"""Group 10: Code graph lifecycle - registration, merge, audit, MCP, isolation."""
+"""Code graph routes, scoped rebuilds, and the fixed Code graph MCP."""
 from __future__ import annotations
 
 import json
@@ -14,10 +14,6 @@ from proxima_api.capabilities import (
     CODE_GRAPH_MCP_NAME,
     apply_fixed_code_graph_mcp,
     remove_fixed_code_graph_mcp,
-)
-from proxima_api.code_graph_lifecycle import (
-    REASON_TASK_MERGED,
-    CodeGraphLifecycle,
 )
 from proxima_api.graphify_area_mcp import _query, main as mcp_main
 from proxima_api.main import create_app
@@ -51,9 +47,6 @@ def _api(tmp_path: Path, **config) -> tuple[TestClient, dict[str, str]]:
             "start_worker": False,
             "update_check": False,
             "container_registry_refresh_seconds": 0,
-            "code_graph_tick_seconds": 1,
-            "code_graph_audit_seconds": 30,
-            "code_graph_dirty_debounce_seconds": 1,
             **config,
         }
     )
@@ -119,8 +112,10 @@ def test_multiple_areas_receive_distinct_paths_state_and_generations(
         headers=headers,
     ).json()["graphs"]
     code = [item for item in graphs if item["scope"]["kind"] == "code"]
+    # Registration no longer enqueues background Code graph builds: rows are
+    # materialized on read as "missing" until an explicit rebuild below.
     assert {item["scope"]["area_id"] for item in code} == set(area_ids)
-    assert all(item["state"] == "queued" for item in code)
+    assert all(item["state"] == "missing" for item in code)
 
     def _tree_mtimes(base: Path) -> dict[str, int]:
         return {
@@ -251,78 +246,6 @@ def test_cross_area_symlink_escape_fails_closed(tmp_path: Path):
     assert rebuild.status_code in {409, 422}
 
 
-def test_task_merge_marks_only_target_stale_then_publishes_fresh(
-    tmp_path: Path,
-):
-    api, headers = _api(tmp_path)
-    _, area_ids = _container_with_areas(api, headers, tmp_path, area_count=2)
-    target, other = area_ids
-    for area_id in area_ids:
-        body = api.post(
-            "/api/containers/life-one/graphs/rebuild",
-            headers=headers,
-            json={"kind": "code", "area_id": area_id},
-        ).json()
-        assert body["state"] == "fresh"
-
-    container_id = int(
-        api.app.state.db.execute(
-            "SELECT id FROM projects WHERE slug = 'life-one'"
-        ).fetchone()["id"]
-    )
-    owner_id = int(
-        api.app.state.db.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
-    )
-    root = Path(
-        api.app.state.db.execute(
-            "SELECT root_path FROM graph_states WHERE area_id = ?",
-            (target,),
-        ).fetchone()["root_path"]
-    )
-    before_head = api.app.state.graph_context.repo_head_sha(root)
-    (root / "app.py").write_text(
-        "class BillingService:\n"
-        "    def refund(self):\n"
-        "        return 'refunded'\n",
-        encoding="utf-8",
-    )
-    _git(root, "add", "app.py")
-    _git(root, "commit", "-m", "task land")
-    after_head = api.app.state.graph_context.repo_head_sha(root)
-
-    lifecycle: CodeGraphLifecycle = api.app.state.code_graph_lifecycle
-    lifecycle.on_task_merged(
-        owner_user_id=owner_id,
-        container_id=container_id,
-        area_id=target,
-        base_commit=before_head,
-        merge_commit=after_head,
-    )
-
-    states = {
-        int(row["area_id"]): row
-        for row in api.app.state.db.execute(
-            "SELECT area_id, state, rebuild_reason, generation "
-            "FROM graph_states WHERE kind = 'code'"
-        ).fetchall()
-    }
-    assert states[target]["state"] == "queued"
-    assert states[target]["rebuild_reason"] == REASON_TASK_MERGED
-    assert int(states[target]["generation"]) == 1
-    assert states[other]["state"] == "fresh"
-
-    lifecycle.tick()
-    after = api.app.state.db.execute(
-        "SELECT state, generation, source_fingerprint, repo_head "
-        "FROM graph_states WHERE area_id = ?",
-        (target,),
-    ).fetchone()
-    assert after["state"] == "fresh"
-    assert int(after["generation"]) == 2
-    assert after["repo_head"] == after_head
-    assert after["source_fingerprint"]
-
-
 def test_failed_rebuild_preserves_last_good_bytes(
     tmp_path: Path,
     monkeypatch,
@@ -361,53 +284,6 @@ def test_failed_rebuild_preserves_last_good_bytes(
     ).fetchone()
     assert row["state"] == "failed"
     assert int(row["generation"]) == 1
-
-
-def test_external_head_audit_only_touches_registered_areas(tmp_path: Path):
-    api, headers = _api(tmp_path)
-    _, area_ids = _container_with_areas(api, headers, tmp_path, area_count=1)
-    area_id = area_ids[0]
-    api.post(
-        "/api/containers/life-one/graphs/rebuild",
-        headers=headers,
-        json={"kind": "code", "area_id": area_id},
-    )
-    # Unrelated container path that must not be scanned as a graph root.
-    unrelated = tmp_path / "unrelated-container" / "repo"
-    _init_repo(unrelated)
-
-    root = Path(
-        api.app.state.db.execute(
-            "SELECT root_path FROM graph_states WHERE area_id = ?",
-            (area_id,),
-        ).fetchone()["root_path"]
-    )
-    (root / "app.py").write_text(
-        "class BillingService:\n"
-        "    def external(self):\n"
-        "        return 1\n",
-        encoding="utf-8",
-    )
-    _git(root, "add", "app.py")
-    _git(root, "commit", "-m", "external")
-
-    lifecycle: CodeGraphLifecycle = api.app.state.code_graph_lifecycle
-    lifecycle._last_audit_at = 0.0
-    lifecycle._audit_registered_code_graphs()
-    row = api.app.state.db.execute(
-        "SELECT state, rebuild_reason FROM graph_states WHERE area_id = ?",
-        (area_id,),
-    ).fetchone()
-    assert row["state"] == "queued"
-    assert row["rebuild_reason"] in {"external_head", "scheduled_audit"}
-    # No graph_states row for the unrelated path.
-    assert (
-        api.app.state.db.execute(
-            "SELECT COUNT(*) FROM graph_states WHERE root_path = ?",
-            (str(unrelated),),
-        ).fetchone()[0]
-        == 0
-    )
 
 
 def test_fixed_code_graph_mcp_ignores_project_path(tmp_path: Path, monkeypatch):
