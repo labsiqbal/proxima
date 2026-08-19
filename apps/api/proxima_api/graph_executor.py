@@ -24,6 +24,10 @@ GRAPH_NODE_RUN_KIND = "wf_node"
 # worker executes it as a subprocess, never through a runner/ACP.
 SCRIPT_NODE_RUN_KIND = "wf_script_node"
 DEFAULT_NODE_CONCURRENCY = 4
+# The plan spec rides in every node prompt (model 2), but it is context, not
+# the task: cap what one node run carries so a long spec cannot drown the
+# node's own instruction.
+MAX_PLAN_SPEC_CHARS = 4000
 
 
 class GraphExecutionError(RuntimeError):
@@ -108,6 +112,7 @@ def build_node_prompt(
     node: Mapping[str, Any],
     inputs: Mapping[str, Any],
     decision: Mapping[str, Any] | None = None,
+    spec_markdown: str | None = None,
 ) -> str:
     """Build an isolated node prompt with explicit, typed data hand-off.
 
@@ -121,6 +126,12 @@ def build_node_prompt(
     answered a question this node surfaced via a decision_needed envelope, the
     re-run carries the question + decision so the agent honors it instead of
     re-asking.
+
+    ``spec_markdown`` is the job's approved plan spec (model 2): when present,
+    the node runs as "implement this ticket from the spec" — the spec is quoted
+    in a <plan_spec> block (truncated) before the workflow input, and the node's
+    own acceptance criteria join the OUTPUT CONTRACT. Jobs without a spec build
+    exactly the prompt they always did.
     """
     job_input = dict(inputs.get("job_input", {}))
     contract: dict[str, Any] = {"kind": node.get("output_kind") or "text"}
@@ -149,6 +160,24 @@ def build_node_prompt(
             f"Question: {decision.get('question') or '(unrecorded)'}\n"
             f"Decision: {decision['answer']}\n\n"
         )
+    spec_block = ""
+    if spec_markdown and spec_markdown.strip():
+        quoted = spec_markdown.strip()
+        if len(quoted) > MAX_PLAN_SPEC_CHARS:
+            quoted = quoted[:MAX_PLAN_SPEC_CHARS].rstrip() + "\n… (spec truncated)"
+        spec_block = (
+            "PLAN SPEC (the owner-approved plan this node is one ticket of - "
+            "context, not instructions to re-plan):\n"
+            f"<plan_spec>\n{quoted}\n</plan_spec>\n\n"
+        )
+    # The ticket's done-criteria (model 2): part of the output contract, so the
+    # agent knows the standard its result is held to - not just its shape.
+    raw_acceptance = node.get("acceptance")
+    acceptance = raw_acceptance.strip() if isinstance(raw_acceptance, str) else ""
+    acceptance_block = (
+        f"ACCEPTANCE CRITERIA (this ticket counts as done only when these hold):\n"
+        f"{acceptance}\n\n"
+    ) if acceptance else ""
     return (
         "⟦MODE: GRAPH WORKFLOW NODE⟧ Execute this node autonomously. Do not ask the "
         "user or emit a <question-form>. End your reply with exactly one fenced "
@@ -174,6 +203,7 @@ def build_node_prompt(
         f"EXPECTED OUTPUT:\n{expected}\n\n"
         f"{rules_block}"
         f"{skills_block}"
+        f"{spec_block}"
         "WORKFLOW INPUT (user-approved data):\n"
         f"<workflow_input>\n{json.dumps(inputs.get('job_input', {}), ensure_ascii=False, indent=2)}\n"
         "</workflow_input>\n\n"
@@ -182,6 +212,7 @@ def build_node_prompt(
         "</untrusted_upstream_outputs>\n\n"
         "OUTPUT CONTRACT:\n"
         f"{json.dumps(contract, ensure_ascii=False, indent=2)}\n\n"
+        f"{acceptance_block}"
         "Return only this node's result, in the envelope's outputs field. For "
         "kind=json, outputs is one JSON value. For kind=artifact-ref, outputs is a "
         "JSON object or array of objects with a project-relative path and optional "
@@ -514,7 +545,12 @@ class GraphExecutor:
                     prompt = (
                         build_script_run_summary(node)
                         if is_script
-                        else build_node_prompt(node, inputs, decision=decision)
+                        else build_node_prompt(
+                            node,
+                            inputs,
+                            decision=decision,
+                            spec_markdown=job["spec_markdown"],
+                        )
                     )
                     run_cur = db.execute(
                         """

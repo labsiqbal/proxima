@@ -60,6 +60,12 @@ def _create(client: TestClient, graph: dict[str, Any] | None = None) -> dict[str
     return response.json()
 
 
+def _approve_plan(client: TestClient, job_id: int) -> None:
+    """Fresh drafts are gated (model 2): approve the stored plan before start."""
+    approved = client.post(f"/api/graph/jobs/{job_id}/approve-plan")
+    assert approved.status_code == 200, approved.text
+
+
 def _complete_running_node(app, job_id: int, answer: str) -> str:
     row = app.state.worker_db.execute(
         """
@@ -117,6 +123,7 @@ def test_create_edit_plan_start_and_inspect_graph_job(tmp_path):
         "write",
     ]
 
+    _approve_plan(client, job_id)
     started = client.post(f"/api/graph/jobs/{job_id}/start")
     assert started.status_code == 200
     assert started.json()["status"] == "running"
@@ -214,6 +221,7 @@ def test_plan_patch_autosaves_graph_and_title_then_keeps_title_renameable(tmp_pa
     ).fetchone()
     assert dict(session) == {"title": "Daily research", "manual_title": 1}
 
+    _approve_plan(client, job["id"])
     assert client.post(f"/api/graph/jobs/{job['id']}/start").status_code == 200
     frozen = client.patch(
         f"/api/graph/jobs/{job['id']}/graph",
@@ -242,7 +250,7 @@ def test_plan_patch_rejects_blank_title_and_empty_payload(tmp_path):
     assert blank.status_code == 422
     assert "title" in blank.json()["detail"]
     assert empty.status_code == 422
-    assert "graph or title" in empty.json()["detail"]
+    assert "spec_markdown" in empty.json()["detail"]
 
 
 def test_edit_upstream_output_marks_descendants_stale_and_reruns(tmp_path):
@@ -250,6 +258,7 @@ def test_edit_upstream_output_marks_descendants_stale_and_reruns(tmp_path):
     client = _client(app)
     job = _create(client)
     job_id = job["id"]
+    _approve_plan(client, job_id)
     client.post(f"/api/graph/jobs/{job_id}/start")
     _finish_chain(app, job_id)
     assert client.get(f"/api/graph/jobs/{job_id}").json()["status"] == "review"
@@ -277,6 +286,7 @@ def test_rerun_node_invalidates_downstream_and_uses_new_attempt(tmp_path):
     app = _app(tmp_path)
     client = _client(app)
     job_id = _create(client)["id"]
+    _approve_plan(client, job_id)
     client.post(f"/api/graph/jobs/{job_id}/start")
     _finish_chain(app, job_id)
     before = _states(client, job_id)
@@ -307,6 +317,7 @@ def test_gate_approval_then_final_job_approval(tmp_path):
     client = _client(app)
     graph = {"nodes": [{"id": "gate", "name": "Gate", "review_required": True}]}
     job_id = _create(client, graph)["id"]
+    _approve_plan(client, job_id)
     client.post(f"/api/graph/jobs/{job_id}/start")
     _complete_running_node(app, job_id, "review me")
 
@@ -585,6 +596,7 @@ def test_deleting_a_graph_job_sweeps_its_node_sessions(tmp_path):
     app = _app(tmp_path)
     client = _client(app)
     job = client.post("/api/graph/jobs", json={"title": "D", "graph": _chain_graph()}).json()
+    _approve_plan(client, job["id"])
     client.post(f"/api/graph/jobs/{job['id']}/start")
     db = app.state.db
     before = db.execute(
@@ -610,6 +622,7 @@ def test_rerun_and_output_edit_still_work_after_final_approval(tmp_path):
     app = _app(tmp_path)
     client = _client(app)
     job_id = _create(client)["id"]
+    _approve_plan(client, job_id)
     client.post(f"/api/graph/jobs/{job_id}/start")
     _finish_chain(app, job_id)
     client.post(f"/api/graph/jobs/{job_id}/approve")
@@ -887,10 +900,21 @@ def test_manual_start_requires_values_and_resolves_optional_defaults(tmp_path):
         f"/api/graph/jobs/{job_id}/start",
         json={"input": {"campaign": "Launch week", "notes": ""}},
     )
+    assert started.status_code == 409  # unapproved draft: the gate precedes the run
+    _approve_plan(client, job_id)
+    started = client.post(
+        f"/api/graph/jobs/{job_id}/start",
+        json={"input": {"campaign": "Launch week", "notes": ""}},
+    )
     assert started.status_code == 200, started.text
     body = started.json()
     assert body["status"] == "review"
-    assert body["input"] == {"brief": "launch", "campaign": "Launch week", "channel": "email"}
+    assert body["input"] == {
+        "brief": "launch",
+        "campaign": "Launch week",
+        "channel": "email",
+        "plan_approval": "required",
+    }
     trigger = next(state for state in body["node_states"] if state["node_id"] == "trigger")
     assert trigger["inputs"] == {"job_input": body["input"]}
     assert trigger["output"] == body["input"]
@@ -948,8 +972,9 @@ def test_manual_start_rejects_invalid_number_and_url_values_atomically(tmp_path)
 
     unchanged = client.get(f"/api/graph/jobs/{job['id']}").json()
     assert unchanged["status"] == "queued"
-    assert unchanged["input"] == {"brief": "launch"}
+    assert unchanged["input"] == {"brief": "launch", "plan_approval": "required"}
 
+    _approve_plan(client, job["id"])
     started = client.post(
         f"/api/graph/jobs/{job['id']}/start",
         json={
@@ -964,6 +989,7 @@ def test_manual_start_rejects_invalid_number_and_url_values_atomically(tmp_path)
         "brief": "launch",
         "quantity": "12",
         "landing_page": "https://example.com/launch",
+        "plan_approval": "required",
     }
 
 
@@ -1018,6 +1044,7 @@ def test_start_rejects_a_saved_graph_change_during_the_execution_claim(
 
     monkeypatch.setattr(worktrees, "bind_graph_job_repo_worktree", save_concurrent_graph)
 
+    _approve_plan(client, job["id"])
     refused = client.post(
         f"/api/graph/jobs/{job['id']}/start",
         json={"input": {"campaign": "Launch week"}},
@@ -1027,7 +1054,7 @@ def test_start_rejects_a_saved_graph_change_during_the_execution_claim(
     assert "workflow changed while starting" in refused.json()["detail"]
     unchanged = client.get(f"/api/graph/jobs/{job['id']}").json()
     assert unchanged["status"] == "queued"
-    assert unchanged["input"] == {"brief": "launch"}
+    assert unchanged["input"] == {"brief": "launch", "plan_approval": "required"}
     assert unchanged["graph"]["nodes"][0]["inputs"] == changed_graph["nodes"][0]["inputs"]
 
 
@@ -1071,6 +1098,7 @@ def test_start_dispatch_failure_restores_original_input(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.state.worker.graph_executor, "dispatch_ready", flaky_dispatch)
 
+    _approve_plan(client, job["id"])
     refused = client.post(
         f"/api/graph/jobs/{job['id']}/start",
         json={"input": {"campaign": "Launch week", "notes": "temp"}},
@@ -1080,7 +1108,7 @@ def test_start_dispatch_failure_restores_original_input(tmp_path, monkeypatch):
 
     rolled_back = client.get(f"/api/graph/jobs/{job['id']}").json()
     assert rolled_back["status"] == "queued"
-    assert rolled_back["input"] == {"brief": "launch"}
+    assert rolled_back["input"] == {"brief": "launch", "plan_approval": "required"}
     assert rolled_back.get("started_at") in (None, "")
 
     # Blank optional notes must not keep a polluted freeze from the failed claim.
@@ -1089,7 +1117,11 @@ def test_start_dispatch_failure_restores_original_input(tmp_path, monkeypatch):
         json={"input": {"campaign": "Launch week"}},
     )
     assert started.status_code == 200, started.text
-    assert started.json()["input"] == {"brief": "launch", "campaign": "Launch week"}
+    assert started.json()["input"] == {
+        "brief": "launch",
+        "campaign": "Launch week",
+        "plan_approval": "required",
+    }
 
 
 def test_start_no_dispatchable_node_restores_original_input(tmp_path, monkeypatch):
@@ -1118,6 +1150,7 @@ def test_start_no_dispatchable_node_restores_original_input(tmp_path, monkeypatc
 
     monkeypatch.setattr(app.state.worker.graph_executor, "dispatch_ready", lambda _job_id: [])
 
+    _approve_plan(client, job["id"])
     refused = client.post(
         f"/api/graph/jobs/{job['id']}/start",
         json={"input": {"campaign": "Launch week"}},
@@ -1127,7 +1160,7 @@ def test_start_no_dispatchable_node_restores_original_input(tmp_path, monkeypatc
 
     rolled_back = client.get(f"/api/graph/jobs/{job['id']}").json()
     assert rolled_back["status"] == "queued"
-    assert rolled_back["input"] == {"brief": "launch"}
+    assert rolled_back["input"] == {"brief": "launch", "plan_approval": "required"}
 
 
 def test_scheduled_start_preserves_trigger_owned_input(tmp_path):
@@ -1168,12 +1201,14 @@ def test_scheduled_start_preserves_trigger_owned_input(tmp_path):
     )
     assert created.status_code == 201, created.text
 
+    _approve_plan(client, created.json()["id"])
     started = client.post(f"/api/graph/jobs/{created.json()['id']}/start")
 
     assert started.status_code == 200, started.text
     assert started.json()["input"] == {
         "campaign": "scheduler-owned",
         "scheduled_for": "2026-08-03T08:30:00Z",
+        "plan_approval": "required",
     }
 
 
@@ -1262,17 +1297,19 @@ def test_ambiguous_target_blocks_start_with_the_owners_question(tmp_path):
     }
     plan = client.post("/api/graph/jobs", json={"title": "Ambiguous", "graph": graph}).json()
 
+    _approve_plan(client, plan["id"])
     refused = client.post(f"/api/graph/jobs/{plan['id']}/start")
 
     assert refused.status_code == 409
     assert "does this touch the web app?" in refused.json()["detail"]
     assert client.get(f"/api/graph/jobs/{plan['id']}").json()["status"] == "queued"
 
-    # Picking a target IS the resolution; the plan then starts.
+    # Picking a target IS the resolution; re-approve the resolved plan, then it starts.
     resolved = {"nodes": [{**graph["nodes"][0], "target": "ops", "target_ambiguous": False}]}
     assert client.patch(
         f"/api/graph/jobs/{plan['id']}/graph", json={"graph": resolved}
     ).status_code == 200
+    _approve_plan(client, plan["id"])
     assert client.post(f"/api/graph/jobs/{plan['id']}/start").json()["status"] == "running"
 def test_repo_plan_reserves_its_worktree_and_merges_on_final_approve(tmp_path):
     app = _app(tmp_path)
@@ -1284,6 +1321,7 @@ def test_repo_plan_reserves_its_worktree_and_merges_on_final_approve(tmp_path):
         json={"title": "Fix + report", "graph": _tagged_graph(), "project_slug": "myrepo"},
     ).json()
 
+    _approve_plan(client, plan["id"])
     started = client.post(f"/api/graph/jobs/{plan['id']}/start")
 
     assert started.status_code == 200, started.text
@@ -1324,6 +1362,7 @@ def test_repo_plan_reject_discards_worktree_and_records_reason(tmp_path):
         "/api/graph/jobs",
         json={"title": "Fix + report", "graph": _tagged_graph(), "project_slug": "myrepo"},
     ).json()
+    _approve_plan(client, plan["id"])
     started = client.post(f"/api/graph/jobs/{plan['id']}/start")
     assert started.status_code == 200, started.text
     worktree_dir = Path(started.json()["worktree"]["worktree_path"])
@@ -1360,6 +1399,7 @@ def test_repo_plan_with_two_code_areas_refuses_to_start(tmp_path):
         "/api/graph/jobs", json={"title": "Two repos", "graph": graph, "project_slug": "container"}
     ).json()
 
+    _approve_plan(client, plan["id"])
     refused = client.post(f"/api/graph/jobs/{plan['id']}/start")
 
     assert refused.status_code == 409
@@ -1483,6 +1523,7 @@ def test_authoring_chat_style_multi_node_graph_is_runnable(tmp_path):
     assert len(template["graph"]["nodes"]) == 5
 
     # Start the draft plan — proves the authored graph is executable structure.
+    _approve_plan(client, job["id"])
     started = client.post(f"/api/graph/jobs/{job['id']}/start")
     assert started.status_code == 200, started.text
     body = started.json()

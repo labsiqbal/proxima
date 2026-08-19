@@ -244,13 +244,21 @@ GRAPH_ARCHITECT_SYSTEM = (
     "You are a work planner. Slice the conversation's goal into a runnable plan: "
     "a DAG of jobs. Extract the repeatable process, not merely the last message. "
     "Respond with ONLY one JSON object and no prose: "
-    '{"name": str, "description": str, "category": str, "graph": {'
+    '{"name": str, "description": str, "category": str, "spec_markdown": str, "graph": {'
     '"nodes": [{"id": str, "type": "agent|script", "name": str, "instruction": str, '
     '"expected_output": str, "output_kind": "text|json|artifact-ref", '
     '"output_schema": object|null, "review_required": bool, '
+    '"acceptance": str, "spec_ref": str|null, '
     '"target": str|null, "target_ambiguous": bool, "target_question": str|null, '
     '"command": str|null, "args": [str], '
     '"depends_on": [node_id]}], "edges": [{"from": node_id, "to": node_id}]}}. '
+    "spec_markdown is the plan SPEC the owner reviews and approves before anything "
+    "runs: concise markdown with the goal, the context that matters, the decisions "
+    "you took, and the ticket list (one per node) with its acceptance criteria. "
+    "Each node is one ticket: name is its title, instruction is the work, and "
+    "acceptance is the done-criteria in at most 2 sentences - what must be true "
+    "for the ticket to count as finished. spec_ref is an optional anchor naming "
+    "the spec section the ticket implements. "
     "Use stable short kebab-case node ids. Express every dependency; independent nodes "
     "may share the same dependencies. Keep each instruction self-contained because every "
     "node runs in a fresh agent session with only explicit job input and upstream outputs. "
@@ -471,6 +479,11 @@ def parse_blueprint(text: str) -> dict[str, Any]:
     if graph_data is not None:
         draft["graph"] = normalize_graph(graph_data)
         draft["steps"] = []
+        # The plan spec rides alongside the graph: the draft editor shows it,
+        # the create-job call stores it, and node prompts quote it back.
+        spec_markdown = data.get("spec_markdown")
+        if isinstance(spec_markdown, str) and spec_markdown.strip():
+            draft["spec_markdown"] = spec_markdown
     else:
         draft["steps"] = normalize_steps(data.get("steps") or [])
     return draft

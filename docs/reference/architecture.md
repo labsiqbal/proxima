@@ -185,6 +185,30 @@ its typed output replaced or be rerun; either action marks every transitive desc
 `stale` and resumes deterministic execution. A gate is approved node-by-node, and a
 job reaches `done` only after all nodes are `done` and final approval is explicit.
 
+**Plan spec + approval gate (model 2):** the flow into a run is
+chat → spec + tickets → approve → run. The slicer
+(`GRAPH_ARCHITECT_SYSTEM`) returns a `spec_markdown` alongside the graph — a
+concise markdown spec (goal, context, decisions, ticket list) — and tags each
+node as a ticket with `acceptance` (≤2-sentence done-criteria) and an optional
+`spec_ref` anchor; both survive `normalize_graph`'s unknown-key pass-through.
+`parse_blueprint` forwards the spec through the `workflow.draft` event into
+`POST /api/graph/jobs`, which stores it in `jobs.spec_markdown` (migration 65)
+— beside, never inside, the concurrency-compared `jobs.input`. A fresh draft's
+input is stamped `plan_approval: "required"`; template runs and scheduler
+spawns are stamped `"exempt"` (a template was approved when it was saved).
+`POST /api/graph/jobs/{id}/approve-plan` records `plan_approved_at` plus a
+sha256 of the plan exactly as stored (frozen graph text + spec — the same
+hash-bound precedent as script trust). The start route refuses, as a layer
+above its optimistic-concurrency claim: 409 `plan_not_approved` when a
+required plan was never approved, 409 `plan_approval_stale` when any accepted
+edit (graph or spec, both queued-only via the PATCH) changed the hash since.
+Master-originated graph jobs are unaffected — they start through
+`TaskDelegationService._start_graph`, not the route. When a job carries a
+spec, `graph_executor.build_node_prompt` quotes it in a `<plan_spec>` block
+(capped at 4000 chars) before the workflow input and adds the node's
+`acceptance` to the OUTPUT CONTRACT; jobs without a spec build the exact
+prompt they always did.
+
 **Script nodes (Phase-1 slice 6, T6):** a third node kind, `script`, is the
 deterministic step - it runs a saved script from the Container's physical `ops/scripts/`
 folder with no LLM. `graph_executor.py` dispatches it through the same runs queue as

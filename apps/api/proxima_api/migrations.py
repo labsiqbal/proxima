@@ -6657,6 +6657,24 @@ def _add_inbox_ledger(conn: sqlite3.Connection) -> None:
     # that have no app_settings table yet.
 
 
+def _add_jobs_plan_approval(conn: sqlite3.Connection) -> None:
+    # Plan-approval gate (model 2: chat -> spec+tickets -> approve -> run):
+    # jobs.spec_markdown stores the slicer's plan spec next to the frozen graph
+    # (NOT in jobs.input, which the start route's optimistic-concurrency claim
+    # compares verbatim); plan_approved_at/plan_approved_hash record the owner's
+    # hash-bound approval so start can refuse an unapproved or stale plan.
+    # Nullable and additive; legacy rows stay NULL and read as "not approved".
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    if not cols:
+        return
+    if "spec_markdown" not in cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN spec_markdown TEXT")
+    if "plan_approved_at" not in cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN plan_approved_at TEXT")
+    if "plan_approved_hash" not in cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN plan_approved_hash TEXT")
+
+
 def _add_node_states_envelope(conn: sqlite3.Connection) -> None:
     # Typed node result envelope (envelope.py): the parsed
     # ```proxima-envelope block of the node's reply, persisted atomically with
@@ -6964,6 +6982,11 @@ MIGRATIONS: list[Migration] = [
         64,
         "add node_states.envelope (typed node result envelope)",
         _add_node_states_envelope,
+    ),
+    (
+        65,
+        "add jobs plan-approval gate columns (spec + hash-bound approval)",
+        _add_jobs_plan_approval,
     ),
 ]
 

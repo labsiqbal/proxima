@@ -14,7 +14,13 @@ directly.
 - Every sliced job carries its **work binding** (T1): a `target` naming one project
   code area or `ops`, with `touches_repo` derived from it. An ambiguous binding is a
   surfaced question that blocks start, never a runtime guess.
-- The owner reviews, lays out, and edits the frozen plan before explicitly starting it.
+- The owner reviews, lays out, and edits the frozen plan, then **approves** it before
+  starting. Approval is hash-bound (`POST .../approve-plan`): a sha256 of the frozen
+  graph + spec exactly as stored. Start refuses 409 `plan_not_approved` without it
+  and 409 `plan_approval_stale` after any accepted edit; template runs and scheduler
+  spawns are exempt by origin. The slicer's `spec_markdown` (goal, decisions, ticket
+  list) is stored on the job and quoted into every node prompt as `<plan_spec>`;
+  each node's `acceptance` done-criteria joins its output contract.
 - Every node attempt runs in a fresh hidden ACP session against the selected runner.
 - Each node may name **its own agent**; nodes without one use the job's agent.
 - Independent branches execute **in parallel**, bounded by a concurrency budget.

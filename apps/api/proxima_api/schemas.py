@@ -137,6 +137,9 @@ class GraphJobCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     graph: dict[str, Any]
     input: dict[str, Any] | None = None
+    # The slicer's plan spec (model 2). Stored beside the frozen graph and
+    # quoted back into every node prompt; editable while queued via PATCH.
+    spec_markdown: str | None = None
     project_id: int | None = None
     project_slug: str | None = None
     profile_id: int | None = None
@@ -146,6 +149,9 @@ class GraphJobCreateRequest(BaseModel):
 class GraphDefinitionUpdateRequest(BaseModel):
     graph: dict[str, Any] | None = None
     title: str | None = Field(default=None, max_length=200)
+    # Queued-only like the graph itself: editing the spec changes the plan
+    # hash, so an approved plan goes stale until re-approved.
+    spec_markdown: str | None = None
 
 
 class GraphJobStartRequest(BaseModel):

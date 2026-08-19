@@ -821,16 +821,33 @@ open session's project over a desynced shell pick.
 ## 6. Chat → Plan (slice a goal into runnable jobs)
 
 **Why:** Turn a conversation into a **directly runnable plan** — a DAG of jobs — not
-just a saved recipe (run-first, recipe-later: T2).
+just a saved recipe (run-first, recipe-later: T2). The flow is
+**chat → spec + tickets → approve → run** (model 2): nothing executes until the
+owner approves the exact plan they reviewed.
 **How:** `promote-workflow` has an architect agent slice the chat. The graph path is
 enabled by default and emits a normalized `{nodes,edges}` DAG with typed outputs,
-review gates, and **per-job work bindings** (Phase-1 slice 3, T1/T2): the prompt
+review gates, a **plan spec** (`spec_markdown`: goal, context, decisions, ticket
+list), and **per-node ticket metadata** — each node carries `acceptance`
+(≤2-sentence done-criteria, injected into its prompt's OUTPUT CONTRACT) plus an
+optional `spec_ref` anchor into the spec — alongside the
+**per-job work bindings** (Phase-1 slice 3, T1/T2): the prompt
 carries the project's registered code areas, and every job is tagged with one `target`
 (a code area or `ops`) plus the derived `touches_repo` marker — an unclear binding is
 marked ambiguous with a question for the owner instead of a guess. The slicer is
 explicitly instructed to size each job to complete within ONE turn quota (T5 slice 5:
 continuation is the safety net, not the plan). The draft lands as
-a queued plan the owner reviews/edits and starts directly. Its graph and click-to-edit
+a queued plan the owner reviews/edits, **approves**, and starts. The spec lives on
+the job (`jobs.spec_markdown`), is editable while queued through the same debounced
+PATCH as the graph, and is quoted into every node prompt as a `<plan_spec>` block
+(capped, so long specs cannot drown the node's own instruction). Approval is
+**hash-bound** (`POST /api/graph/jobs/{id}/approve-plan`): the server stamps a sha256
+of the frozen graph + spec exactly as stored, and start refuses 409
+`plan_not_approved` without it — or 409 `plan_approval_stale` when any accepted edit
+after the approval changed the plan, so "approve now, silently change later" is
+impossible. Template runs and scheduler spawns are exempt by origin (a template was
+approved when it was saved); the create route stamps the flag
+(`plan_approval: required|exempt`) into the job input.
+The graph and click-to-edit
 title autosave through a debounced queued-plan PATCH, including a flush before leaving
 the screen, so there is no manual Save gate. The save indicator reflects only accepted
 server state: local intake edits, pending autosaves, and rejected writes all keep the
@@ -915,7 +932,9 @@ and accepts `include_archived=true` for lifecycle management.
 `engine='graph'` job a manual create + start produces — including repo isolation
 (`target_area_id` + worktree cut via the shared `bind_graph_job_repo_worktree` path).
 A refused cut fails the scheduled job in place with an owner-facing reason rather than
-running unisolated against the live code area.
+running unisolated against the live code area. Scheduled spawns (and manual template
+runs) carry `plan_approval: "exempt"` — the plan-approval gate (§6) holds only fresh
+drafts, since a template was already reviewed when it was saved.
 **Endpoints:** graph routes (§Graph workflow engine), `GET/POST /api/schedules`,
 `POST /api/schedules/{id}/run`; legacy linear rows keep `GET/PATCH /api/workflows/{id}`.
 

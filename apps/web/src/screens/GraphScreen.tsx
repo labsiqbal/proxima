@@ -1,9 +1,12 @@
 import React from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   answerGraphNode,
   approveGraphJob,
   approveGraphNode,
   approveGraphNodeScript,
+  approveGraphPlan,
   createGraphJob,
   deleteGraphJob,
   deleteGraphTemplate,
@@ -69,6 +72,12 @@ const AUTOSAVE_DELAY_MS = 700
 
 function normalizedPlanTitle(value: string): string {
   return value.trim() || 'Untitled plan'
+}
+
+/** What the approval gate binds to (model 2): graph + spec exactly as the owner
+ *  saw them at approve time. Any later local edit diverges → stale. */
+function planFingerprint(graph: WorkflowGraph, spec: string | null): string {
+  return JSON.stringify({ graph, spec })
 }
 
 type DraftTemplateMeta = {
@@ -274,6 +283,10 @@ export function GraphScreen({
   const [draftMeta, setDraftMeta] = React.useState<DraftTemplateMeta>({})
   const [plan, setPlan] = React.useState<WorkflowGraph | null>(null)
   const [draftTitle, setDraftTitle] = React.useState('Untitled plan')
+  // The slicer's spec artifact (model 2): edited in the spec panel, autosaved
+  // through the same debounced PATCH as the canvas. Null job spec = no panel.
+  const [specDraft, setSpecDraft] = React.useState('')
+  const [specEditing, setSpecEditing] = React.useState(false)
   const [renamingTitle, setRenamingTitle] = React.useState(false)
   const [saveState, setSaveState] = React.useState<'saved' | 'saving' | 'error'>('saved')
   const [intakeEditState, setIntakeEditState] = React.useState({ dirty: false, valid: true })
@@ -389,15 +402,24 @@ export function GraphScreen({
     title: string
     graph?: WorkflowGraph
     graphBody?: string
+    spec?: string
   } | null>(null)
   const lastSavedTitle = React.useRef('')
   const lastSavedGraph = React.useRef('')
+  const lastSavedSpec = React.useRef<string | null>(null)
+  // Fingerprint of the graph+spec at approve time (model 2), keyed by job+timestamp.
+  // Local edits after approval diverge from it → the pill flips to re-approve
+  // without waiting for the server's plan_approval_stale refusal. Recomputed only
+  // on first sighting of an approval — a plain refetch must not bless newer edits.
+  const approvedFingerprint = React.useRef<string | null>(null)
+  const approvalKey = React.useRef<string | null>(null)
   const autosaveJobId = React.useRef<number | null>(null)
   const latestDraft = React.useRef<{
     jobId: number
     status: GraphJob['status']
     title: string
     graph: WorkflowGraph
+    spec: string | null
   } | null>(null)
   // Plan Chat open preference is per job; only re-read storage when the job id changes
   // (loadJob also runs on the live poll, which must not clobber a mid-session toggle).
@@ -409,6 +431,7 @@ export function GraphScreen({
       status: job.status,
       title: normalizedPlanTitle(draftTitle),
       graph: plan,
+      spec: job.spec_markdown != null ? specDraft : null,
     }
   } else {
     latestDraft.current = null
@@ -420,7 +443,20 @@ export function GraphScreen({
     autosaveJobId.current = next.id
     lastSavedTitle.current = next.title
     lastSavedGraph.current = JSON.stringify(next.graph)
+    lastSavedSpec.current = next.spec_markdown ?? null
+    if (next.plan_approved_at) {
+      const key = `${next.id}:${next.plan_approved_at}`
+      if (approvalKey.current !== key) {
+        // First sighting of this approval: what was just loaded IS what was approved.
+        approvedFingerprint.current = planFingerprint(next.graph, next.spec_markdown ?? null)
+        approvalKey.current = key
+      }
+    } else {
+      approvedFingerprint.current = null
+      approvalKey.current = null
+    }
     setDraftTitle(next.title || 'Untitled plan')
+    setSpecDraft(next.spec_markdown ?? '')
     setDraftMeta(meta)
     setSaveState('saved')
   }
@@ -449,6 +485,7 @@ export function GraphScreen({
           next = await updateGraphPlan(token, snapshot.jobId, {
             title: snapshot.title,
             ...(snapshot.graph ? { graph: snapshot.graph } : {}),
+            ...(snapshot.spec !== undefined ? { spec_markdown: snapshot.spec } : {}),
           })
         } catch (cause) {
           if (!pendingSave.current) pendingSave.current = snapshot
@@ -461,11 +498,13 @@ export function GraphScreen({
         if (autosaveJobId.current === snapshot.jobId) {
           lastSavedTitle.current = next.title
           if (snapshot.graph) lastSavedGraph.current = JSON.stringify(next.graph)
+          if (snapshot.spec !== undefined) lastSavedSpec.current = next.spec_markdown ?? null
         }
         const latest = latestDraft.current
         const isLatest = latest?.jobId === snapshot.jobId
           && latest.title === snapshot.title
           && (!snapshot.graphBody || JSON.stringify(latest.graph) === snapshot.graphBody)
+          && (snapshot.spec === undefined || latest.spec === snapshot.spec)
         if (mounted.current && isLatest) {
           setJobs(current => [next, ...current.filter(item => item.id !== next.id)])
           if (applyFocusedJob(next)) {
@@ -497,11 +536,15 @@ export function GraphScreen({
     const graphBody = JSON.stringify(latest.graph)
     const graphChanged = latest.status === 'queued' && graphBody !== lastSavedGraph.current
     const titleChanged = latest.title !== lastSavedTitle.current
-    if (!graphChanged && !titleChanged) return false
+    const specChanged = latest.status === 'queued'
+      && latest.spec !== null
+      && latest.spec !== lastSavedSpec.current
+    if (!graphChanged && !titleChanged && !specChanged) return false
     pendingSave.current = {
       jobId: latest.jobId,
       title: latest.title,
       ...(graphChanged ? { graph: latest.graph, graphBody } : {}),
+      ...(specChanged ? { spec: latest.spec as string } : {}),
     }
     if (announce) setSaveState('saving')
     return true
@@ -554,7 +597,7 @@ export function GraphScreen({
     return () => {
       if (saveTimer.current) window.clearTimeout(saveTimer.current)
     }
-  }, [job?.id, job?.status, plan, draftTitle, drainAutosave, queueLatestAutosave])
+  }, [job?.id, job?.status, plan, draftTitle, specDraft, drainAutosave, queueLatestAutosave])
 
   const refreshList = React.useCallback(async () => {
     const seq = ++listLoadSeq.current
@@ -600,10 +643,14 @@ export function GraphScreen({
       const graphHasLocalEdit = autosaveJobId.current === next.id
         && latest?.jobId === next.id
         && JSON.stringify(latest.graph) !== lastSavedGraph.current
+      const specHasLocalEdit = autosaveJobId.current === next.id
+        && latest?.jobId === next.id
+        && latest.spec !== null
+        && latest.spec !== lastSavedSpec.current
       if (
         autosaveJobId.current === next.id
         && next.status === 'queued'
-        && (titleHasLocalEdit || graphHasLocalEdit || pendingSave.current || saveInFlight.current)
+        && (titleHasLocalEdit || graphHasLocalEdit || specHasLocalEdit || pendingSave.current || saveInFlight.current)
       ) {
         // Polling may refresh a clean draft, but it must never overwrite or bless
         // local state whose PATCH has not been accepted.
@@ -1234,6 +1281,27 @@ export function GraphScreen({
     }
   }
 
+  // The plan-approval gate (model 2): flush pending edits first so the server
+  // hashes exactly what is on screen, then re-read the job so the approval
+  // timestamp (and the fingerprint derived from it) is the server's truth.
+  async function approvePlan() {
+    if (!job || busy || scheduleHandoffRef.current) return
+    setBusy('approve-plan')
+    setError('')
+    try {
+      await flushAutosave()
+      await approveGraphPlan(token, job.id)
+      if (!mounted.current || wantedJobIdRef.current !== job.id) return
+      approvalKey.current = null
+      await loadJob(job.id, { background: true })
+      if (mounted.current) setNotice('Plan approved — it can now run.')
+    } catch (cause) {
+      if (mounted.current) setError(String(cause))
+    } finally {
+      releaseOwnedBusy('approve-plan')
+    }
+  }
+
   async function saveOutput() {
     if (!job || !definition) return
     let value: unknown = outputEdit
@@ -1467,6 +1535,7 @@ export function GraphScreen({
   const hasLocalGraphEdit = !!job && job.status === 'queued' && !!plan && (
     JSON.stringify(plan) !== lastSavedGraph.current
     || normalizedPlanTitle(draftTitle) !== lastSavedTitle.current
+    || (job.spec_markdown != null && specDraft !== (lastSavedSpec.current ?? ''))
   )
   const intakeEditBlocked = intakeEditState.dirty || !intakeEditState.valid
   const effectiveSaveState = intakeEditBlocked || saveState === 'error'
@@ -1475,6 +1544,17 @@ export function GraphScreen({
       ? 'saving'
       : 'saved'
   const runBlocked = effectiveSaveState !== 'saved'
+  // Plan-approval gate (model 2). Approved-and-current means the server recorded
+  // an approval AND nothing on screen diverges from what was approved. The server
+  // re-checks the hash at start regardless (409 plan_not_approved /
+  // plan_approval_stale, surfaced by RunModal) — this mirrors it live.
+  const approvalRequired = job?.status === 'queued' && job.plan_approval === 'required'
+  const approvalStale = !!job?.plan_approved_at
+    && approvedFingerprint.current != null
+    && !!plan
+    && planFingerprint(plan, job?.spec_markdown != null ? specDraft : null) !== approvedFingerprint.current
+  const planApproved = !!job?.plan_approved_at && !approvalStale
+  const approvalBlocked = !!approvalRequired && !planApproved
   React.useEffect(() => {
     setIntakeEditState({ dirty: false, valid: true })
   }, [job?.id, selectedId])
@@ -1621,7 +1701,7 @@ export function GraphScreen({
                     const draftSnapshot = isOpenDraft
                       ? { ...job, graph: plan ?? job.graph }
                       : item
-                    const draftRunBlocked = isOpenDraft && runBlocked
+                    const draftRunBlocked = isOpenDraft && (runBlocked || approvalBlocked)
                     return <div className="workflow-home-row workflow-home-draft-row" role="row" key={item.id}>
                     <div className="workflow-home-name" role="cell" data-label="Draft plan"><strong>{item.title || 'Untitled plan'}</strong></div>
                     <div role="cell" data-label="Status"><span className="workflow-home-chip workflow-home-draft-chip">Draft</span></div>
@@ -1630,7 +1710,7 @@ export function GraphScreen({
                       <button
                         className="primary-button"
                         disabled={!!busy || draftRunBlocked}
-                        title={draftRunBlocked ? 'Wait for a valid saved workflow before running' : undefined}
+                        title={draftRunBlocked ? (approvalBlocked ? 'Approve the plan before running' : 'Wait for a valid saved workflow before running') : undefined}
                         onClick={() => setRunTarget({ kind: 'job', job: draftSnapshot })}
                       >Run</button>
                       <button className="ghost-button workflow-home-star" disabled={!!busy} onClick={() => void prepareDraftTemplate(item)}>★ Save as template</button>
@@ -1995,6 +2075,27 @@ export function GraphScreen({
         />
       </aside>}
       {chatOpen && job && plan && <div className="graph-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize chat panel" onPointerDown={dragChat} />}
+      {/* The spec the slicer wrote for this plan (model 2): reviewed and edited
+          here before approval; every node prompt receives it at run time. Only
+          spec-bearing drafts get the panel — a null spec means none exists. */}
+      {job?.status === 'queued' && job.spec_markdown != null && <aside className="graph-spec-panel">
+        <div className="graph-spec-head">
+          <p className="graph-eyebrow">Spec</p>
+          <button
+            className="ghost-button"
+            aria-pressed={specEditing}
+            onClick={() => setSpecEditing(editing => !editing)}
+          >{specEditing ? 'Done' : 'Edit'}</button>
+        </div>
+        {specEditing
+          ? <textarea
+              className="graph-spec-editor"
+              aria-label="Plan spec"
+              value={specDraft}
+              onChange={event => setSpecDraft(event.target.value)}
+            />
+          : <div className="md graph-spec-body"><ReactMarkdown remarkPlugins={[remarkGfm]}>{specDraft}</ReactMarkdown></div>}
+      </aside>}
       <main className="graph-main">
         {!job || !plan
           ? <div className="graph-empty"><strong>Select a graph plan</strong><p className="muted">Architect drafts and graph executions appear here.</p></div>
@@ -2099,6 +2200,15 @@ export function GraphScreen({
                 <label className="graph-check"><input type="checkbox" checked={!!definition.review_required} onChange={event => updateSelected({ review_required: event.target.checked })} />Require human review</label>
               </> : <>
                 <label>Instruction<MentionTextarea rows={5} items={mentionItems} value={definition.instruction} onChange={value => updateSelected({ instruction: value })} ariaLabel="Node instruction" /></label>
+                {/* Ticket metadata from the slicer (model 2) — read-only context
+                    under the instruction; it is part of the approved plan, not a
+                    hand-editable field. */}
+                {definition.acceptance && <div className="graph-node-detail graph-node-ticket">
+                  <p className="graph-eyebrow">Acceptance</p><p>{definition.acceptance}</p>
+                </div>}
+                {definition.spec_ref && <div className="graph-node-detail graph-node-ticket">
+                  <p className="graph-eyebrow">Spec reference</p><p>{definition.spec_ref}</p>
+                </div>}
                 <label>Expected output<MentionTextarea
                   rows={2}
                   items={mentionItems}
@@ -2225,6 +2335,12 @@ export function GraphScreen({
               {definition.rules && <div className="graph-node-detail">
                 <p className="graph-eyebrow">Rules</p><p>{definition.rules}</p>
               </div>}
+              {definition.acceptance && <div className="graph-node-detail graph-node-ticket">
+                <p className="graph-eyebrow">Acceptance</p><p>{definition.acceptance}</p>
+              </div>}
+              {definition.spec_ref && <div className="graph-node-detail graph-node-ticket">
+                <p className="graph-eyebrow">Spec reference</p><p>{definition.spec_ref}</p>
+              </div>}
               <dl>
                 {definition.type !== 'trigger' && <div><dt>Works in</dt><dd>
                   {definition.target_ambiguous
@@ -2291,11 +2407,25 @@ export function GraphScreen({
       >
         {busy === 'save-template' ? 'Saving…' : '★ Save as Workflow'}
       </button>
+      {approvalRequired && <div className="graph-approval">
+        {job.plan_approved_at && <span
+          className={`graph-approval-pill${approvalStale ? ' is-stale' : ' is-approved'}`}
+          role="status"
+        >{approvalStale ? 'Changes since approval — re-approve' : 'Approved'}</span>}
+        {(!job.plan_approved_at || approvalStale) && <button
+          className="ghost-button"
+          disabled={!!busy}
+          title="Approve the plan exactly as shown — any edit afterwards asks again"
+          onClick={() => void approvePlan()}
+        >{busy === 'approve-plan' ? 'Approving…' : 'Approve plan'}</button>}
+      </div>}
       <button
         className="primary-button"
         onClick={() => setRunTarget({ kind: 'job', job: { ...job, graph: plan ?? job.graph } })}
-        disabled={!!busy || runBlocked}
-        title={runBlocked ? 'Wait for a valid saved workflow before running' : undefined}
+        disabled={!!busy || runBlocked || approvalBlocked}
+        title={approvalBlocked
+          ? (approvalStale ? 'The plan changed since approval — re-approve before running' : 'Approve the plan before running')
+          : runBlocked ? 'Wait for a valid saved workflow before running' : undefined}
       >
         {busy === 'start' ? 'Starting…' : '▶ Run'}
       </button>

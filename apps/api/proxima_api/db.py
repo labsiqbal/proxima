@@ -514,6 +514,14 @@ CREATE TABLE IF NOT EXISTS jobs (
   -- Non-NULL only when the built-in Master session dispatched this job.
   -- It scopes permission auto-approval, desk ownership, and concurrency.
   origin_master_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  -- Plan-approval gate (model 2): the slicer's plan spec, kept beside the
+  -- frozen graph (jobs.input stays the concurrency-compared payload). The
+  -- approval columns record the owner's hash-bound "approve exactly what you
+  -- saw" stamp; start refuses unapproved/stale plans unless the job's input
+  -- marks plan_approval 'exempt' (template runs, scheduler spawns).
+  spec_markdown TEXT,
+  plan_approved_at TEXT,
+  plan_approved_hash TEXT,
   created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -488,6 +488,7 @@ def test_graph_plan_approve_pushes_after_merge(tmp_path: Path):
     })
     assert plan.status_code == 201, plan.text
     plan_id = plan.json()["id"]
+    assert c.post(f"/api/graph/jobs/{plan_id}/approve-plan").status_code == 200
     assert c.post(f"/api/graph/jobs/{plan_id}/start").status_code == 200
     wt = c.get(f"/api/graph/jobs/{plan_id}").json()["worktree"]
     Path(wt["worktree_path"], "agent-change.txt").write_text("done\n", encoding="utf-8")

@@ -155,6 +155,11 @@ def _insert_scheduled_graph_job(
 
     project_id = wfrow["project_id"]
     title = wfrow["name"]
+    # Plan-approval gate exemption (model 2): a scheduled spawn is a template
+    # run - the owner approved the recipe when they saved and scheduled the
+    # template, so the start gate must never hold it. The job is inserted
+    # already running, but the flag keeps the payload honest too.
+    job_input = {**inp, "plan_approval": "exempt"}
     scur = db.execute(
         "INSERT INTO sessions(title, project_id, owner_user_id, profile_id, runner_id, visibility, mode) "
         "VALUES (?, ?, ?, ?, ?, ?, 'chat')",
@@ -167,7 +172,7 @@ def _insert_scheduled_graph_job(
         "VALUES (?, ?, ?, ?, 'running', ?, '[]', 'graph', ?, ?, ?, CURRENT_TIMESTAMP)",
         (
             project_id, wfrow["id"], session_id, title,
-            json.dumps(inp, ensure_ascii=False),
+            json.dumps(job_input, ensure_ascii=False),
             json.dumps(graph, ensure_ascii=False),
             sched["id"], uid,
         ),

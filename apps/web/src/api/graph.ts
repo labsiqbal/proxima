@@ -39,12 +39,18 @@ export const ensureGraphJobChat = (token: string, jobId: number) =>
 export const updateGraphPlan = (
   token: string,
   jobId: number,
-  body: { graph?: WorkflowGraph; title?: string },
+  body: { graph?: WorkflowGraph; title?: string; spec_markdown?: string },
 ) =>
   api<GraphJob>(`/api/graph/jobs/${jobId}/graph`, token, {
     method: 'PATCH',
     body: JSON.stringify(body),
   })
+
+// Plan-approval gate (model 2): approves the exact graph+spec the owner sees —
+// the server binds the approval to their hash, so any later edit makes start
+// refuse 409 plan_approval_stale until re-approved.
+export const approveGraphPlan = (token: string, jobId: number) =>
+  api<{ ok: boolean }>(`/api/graph/jobs/${jobId}/approve-plan`, token, { method: 'POST' })
 
 export const startGraphJob = (
   token: string,

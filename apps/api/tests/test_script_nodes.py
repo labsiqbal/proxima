@@ -78,6 +78,8 @@ def _create_and_start(client: TestClient, graph: dict[str, Any], slug: str | Non
     )
     assert res.status_code == 201, res.text
     job_id = res.json()["id"]
+    approved = client.post(f"/api/graph/jobs/{job_id}/approve-plan")
+    assert approved.status_code == 200, approved.text
     started = client.post(f"/api/graph/jobs/{job_id}/start")
     assert started.status_code == 200, started.text
     return job_id

@@ -1,6 +1,7 @@
 """Graph workflow job and correction routes (ADR-0001)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -13,6 +14,7 @@ from .. import (
     artifact_registry,
     master_decisions,
     layout_map,
+    refusals,
     repo_remote,
     schedule_policy,
     satpam,
@@ -138,6 +140,16 @@ def _trigger_node(graph: Mapping[str, Any]) -> dict[str, Any] | None:
     )
 
 
+def _plan_approval_hash(graph_source: str, spec_markdown: str | None) -> str:
+    """The hash-bound approval stamp (model 2): sha256 of the plan EXACTLY as
+    stored - frozen graph text + the spec - so any accepted edit (graph or
+    spec) changes it and the previous approval reads as stale. Same precedent
+    as script trust: the owner approves bytes, not a description."""
+    return hashlib.sha256(
+        (graph_source + "\n" + (spec_markdown or "")).encode("utf-8")
+    ).hexdigest()
+
+
 def register(app, deps):
     db = deps["db"]
     current_user = deps["current_user"]
@@ -162,6 +174,19 @@ def register(app, deps):
         payload = dict(row)
         payload["graph"] = _decode_json(payload.get("graph"), {"nodes": [], "edges": []})
         payload["input"] = _decode_json(payload.get("input"), {})
+        # Plan-approval gate (model 2): surface the create-time flag so the
+        # editor knows whether this plan must be approved before it can run
+        # ('required' fresh drafts) or is pre-approved by origin ('exempt'
+        # template runs and scheduler spawns). Legacy rows predate the flag
+        # and read as required - the gate's own default.
+        plan_approval = (
+            payload["input"].get("plan_approval")
+            if isinstance(payload["input"], dict)
+            else None
+        )
+        payload["plan_approval"] = (
+            plan_approval if plan_approval in ("required", "exempt") else "required"
+        )
         node_rows = db().execute(
             "SELECT * FROM node_states WHERE job_id = ? ORDER BY id", (payload["id"],)
         ).fetchall()
@@ -349,6 +374,15 @@ def register(app, deps):
                 project_id = workflow["project_id"]
         require_valid_targets(graph, project_id)
         visibility = "project" if project_id else "private"
+        # Plan-approval gate (model 2): a fresh draft (chat/promote, editor,
+        # duplicate) must be approved before it can run; a job created from a
+        # template is pre-approved by origin - the template was reviewed when
+        # it was saved. The flag lives in jobs.input, which the start route
+        # already snapshots and concurrency-compares.
+        job_input = dict(payload.input or {})
+        job_input["plan_approval"] = (
+            "exempt" if workflow_id is not None else "required"
+        )
         conn = db()
         with app.state.db_lock:
             conn.execute("BEGIN IMMEDIATE")
@@ -374,16 +408,17 @@ def register(app, deps):
                     """
                     INSERT INTO jobs(
                       project_id, workflow_id, session_id, title, status, input,
-                      steps_state, engine, graph, created_by
-                    ) VALUES (?, ?, ?, ?, 'queued', ?, '[]', 'graph', ?, ?)
+                      steps_state, engine, graph, spec_markdown, created_by
+                    ) VALUES (?, ?, ?, ?, 'queued', ?, '[]', 'graph', ?, ?, ?)
                     """,
                     (
                         project_id,
                         workflow_id,
                         session_id,
                         payload.title,
-                        json.dumps(payload.input or {}, ensure_ascii=False),
+                        json.dumps(job_input, ensure_ascii=False),
                         json.dumps(graph, ensure_ascii=False),
+                        payload.spec_markdown,
                         user["id"],
                     ),
                 )
@@ -632,12 +667,19 @@ def register(app, deps):
         user: dict[str, Any] = Depends(current_user),
     ):
         job = graph_job_or_404(job_id, user)
-        if payload.graph is None and payload.title is None:
-            raise HTTPException(status_code=422, detail="graph or title is required")
+        if (
+            payload.graph is None
+            and payload.title is None
+            and payload.spec_markdown is None
+        ):
+            raise HTTPException(
+                status_code=422, detail="graph, title, or spec_markdown is required"
+            )
         title = payload.title.strip() if payload.title is not None else None
         if payload.title is not None and not title:
             raise HTTPException(status_code=422, detail="plan title must not be blank")
-        if payload.graph is not None and job["status"] != "queued":
+        plan_edit = payload.graph is not None or payload.spec_markdown is not None
+        if plan_edit and job["status"] != "queued":
             raise HTTPException(status_code=409, detail="only queued graph plans are editable")
         graph = None
         if payload.graph is not None:
@@ -650,12 +692,24 @@ def register(app, deps):
         with app.state.db_lock:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                if graph is not None:
+                if plan_edit:
+                    # Graph and spec both feed the approval hash, so either edit
+                    # makes an earlier approval stale at start time - there is
+                    # nothing to clear here, the hash compare is the guard.
                     claimed = conn.execute(
-                        "UPDATE jobs SET graph = ?, title = COALESCE(?, title), "
+                        "UPDATE jobs SET graph = COALESCE(?, graph), "
+                        "spec_markdown = COALESCE(?, spec_markdown), "
+                        "title = COALESCE(?, title), "
                         "updated_at = CURRENT_TIMESTAMP "
                         "WHERE id = ? AND status = 'queued' AND engine = 'graph'",
-                        (json.dumps(graph, ensure_ascii=False), title, job_id),
+                        (
+                            json.dumps(graph, ensure_ascii=False)
+                            if graph is not None
+                            else None,
+                            payload.spec_markdown,
+                            title,
+                            job_id,
+                        ),
                     )
                     if claimed.rowcount == 0:
                         conn.execute("ROLLBACK")
@@ -663,8 +717,9 @@ def register(app, deps):
                             status_code=409,
                             detail="graph plan is no longer editable",
                         )
-                    conn.execute("DELETE FROM node_states WHERE job_id = ?", (job_id,))
-                    insert_node_states(conn, job_id, graph)
+                    if graph is not None:
+                        conn.execute("DELETE FROM node_states WHERE job_id = ?", (job_id,))
+                        insert_node_states(conn, job_id, graph)
                 else:
                     conn.execute(
                         "UPDATE jobs SET title = ?, updated_at = CURRENT_TIMESTAMP "
@@ -678,6 +733,46 @@ def register(app, deps):
                         "UPDATE sessions SET title = ?, manual_title = 1, "
                         "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (title, job["session_id"]),
+                    )
+                conn.execute("COMMIT")
+            except Exception as exc:
+                _rollback(conn)
+                raise exc
+        return graph_job_payload(graph_job_or_404(job_id, user))
+
+    @app.post("/api/graph/jobs/{job_id}/approve-plan")
+    def approve_graph_plan(
+        job_id: int, user: dict[str, Any] = Depends(current_user)
+    ):
+        """The hash-bound plan approval (model 2): the owner approves EXACTLY
+        the plan they reviewed - the frozen graph text plus the spec, hashed
+        as stored. Any accepted edit afterwards changes the hash and start
+        refuses with 409 plan_approval_stale until the owner re-approves.
+        Same "approve bytes, not a description" precedent as script trust."""
+        job = graph_job_or_404(job_id, user)
+        if job["status"] != "queued":
+            raise HTTPException(
+                status_code=409, detail="only queued graph plans can be approved"
+            )
+        graph_source = str(job["graph"] or "")
+        spec_markdown = job["spec_markdown"]
+        digest = _plan_approval_hash(graph_source, spec_markdown)
+        conn = db()
+        with app.state.db_lock:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                claimed = conn.execute(
+                    "UPDATE jobs SET plan_approved_at = CURRENT_TIMESTAMP, "
+                    "plan_approved_hash = ?, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND status = 'queued' AND engine = 'graph' "
+                    "AND graph = ? AND IFNULL(spec_markdown, '') = ?",
+                    (digest, job_id, graph_source, spec_markdown or ""),
+                )
+                if claimed.rowcount == 0:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(
+                        status_code=409,
+                        detail="plan changed while approving; review the saved plan and try again",
                     )
                 conn.execute("COMMIT")
             except Exception as exc:
@@ -707,6 +802,32 @@ def register(app, deps):
             resolved_input = resolved_manual_trigger_input(graph, candidate_input)
         except GraphValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # Plan-approval gate (model 2): a layer ABOVE the optimistic-concurrency
+        # claim below, not a replacement. Exempt origins (template runs,
+        # scheduler spawns) skip it entirely; everything else must carry a
+        # hash-bound approval of the plan exactly as stored, and any edit since
+        # the approval (graph or spec - both feed the hash) makes it stale.
+        if stored_input.get("plan_approval") != "exempt":
+            if not job["plan_approved_at"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail=refusals.refusal_detail(
+                        "plan_not_approved",
+                        "This plan has not been approved yet, and plans created "
+                        "as drafts only run after the owner approves them",
+                    ),
+                )
+            if job["plan_approved_hash"] != _plan_approval_hash(
+                graph_source, job["spec_markdown"]
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=refusals.refusal_detail(
+                        "plan_approval_stale",
+                        "The plan changed after it was approved, so the earlier "
+                        "approval no longer covers what would run",
+                    ),
+                )
         # Repo jobs reserve their path (slice 2 wiring, flag-gated): cut the
         # plan's worktree BEFORE claiming running, so a refused cut (dirty
         # repo, detached HEAD, no commits) surfaces loudly and leaves the plan

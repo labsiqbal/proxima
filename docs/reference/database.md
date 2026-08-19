@@ -3,7 +3,7 @@
 > **GENERATED FILE - do not edit by hand.** Regenerate with `python3 scripts/gen_docs.py`.
 
 
-SQLite (WAL mode). 57 tables. Applied migration version: **64**. This is the exact shape a fresh install gets from `init_db` + versioned migrations. Per-install data lives at `~/.local/share/proxima/proxima.db` (outside the repo).
+SQLite (WAL mode). 57 tables. Applied migration version: **65**. This is the exact shape a fresh install gets from `init_db` + versioned migrations. Per-install data lives at `~/.local/share/proxima/proxima.db` (outside the repo).
 
 
 ## Tables
@@ -258,6 +258,9 @@ SQLite (WAL mode). 57 tables. Applied migration version: **64**. This is the exa
 | `blocked_reason` | TEXT | yes |  |  |
 | `rejected_reason` | TEXT | yes |  |  |
 | `origin_master_session_id` | INTEGER | yes |  | → `sessions.id` (ON DELETE SET NULL) |
+| `spec_markdown` | TEXT | yes |  |  |
+| `plan_approved_at` | TEXT | yes |  |  |
+| `plan_approved_hash` | TEXT | yes |  |  |
 | `created_by` | INTEGER | yes |  | → `users.id` |
 | `created_at` | TEXT | NO | `CURRENT_TIMESTAMP` |  |
 | `updated_at` | TEXT | NO | `CURRENT_TIMESTAMP` |  |
@@ -1033,4 +1036,4 @@ SQLite (WAL mode). 57 tables. Applied migration version: **64**. This is the exa
 
 
 ---
-_Generated 2026-08-18 17:01 UTC._
+_Generated 2026-08-18 23:55 UTC._

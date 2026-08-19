@@ -106,6 +106,15 @@ NEXT_STEPS: dict[str, str] = {
         "Pick an eligible runner in the Master header's backing-runner menu, "
         "or install the version this one needs and reload."
     ),
+    # --- Plan-approval gate (graph jobs, model 2) -----------------------------
+    "plan_not_approved": (
+        "Review the plan's graph and spec, then press Approve plan before "
+        "running it."
+    ),
+    "plan_approval_stale": (
+        "Review what changed since the approval, then press Approve plan "
+        "again before running."
+    ),
     # --- Project lifecycle ----------------------------------------------------
     "purge_activity_blocked": (
         "Stop this project's running work - runs, previews, and terminals - "

@@ -807,6 +807,8 @@ def test_graph_repo_node_runs_in_worktree_and_ops_node_in_ops_area(tmp_path: Pat
             })
             assert plan.status_code == 201, plan.text
             plan_id = plan.json()["id"]
+            approved = c.post(f"/api/graph/jobs/{plan_id}/approve-plan")
+            assert approved.status_code == 200, approved.text
             assert c.post(f"/api/graph/jobs/{plan_id}/start").status_code == 200
             deadline = time.time() + 20
             status = "running"

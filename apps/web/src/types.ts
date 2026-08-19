@@ -431,6 +431,11 @@ export type GraphNodeDefinition = {
 	output_kind: GraphOutputKind;
 	output_schema?: Record<string, unknown>;
 	review_required?: boolean;
+	// Ticket metadata from the slicer (model 2): acceptance is the done-criteria
+	// the node's output is judged against; spec_ref anchors the node to a section
+	// of the plan spec. Display-only on the canvas — never authored by hand.
+	acceptance?: string;
+	spec_ref?: string;
 	trigger_kind?: GraphTriggerKind;
 	// Trigger nodes own the manual intake contract and scheduled cadence.
 	inputs?: WorkflowInput[];
@@ -563,6 +568,17 @@ export type GraphJob = {
 	engine: "graph";
 	graph: WorkflowGraph;
 	node_states: GraphNodeState[];
+	// The slicer's spec artifact (model 2): markdown the owner reviews/edits in the
+	// plan editor. Null on plans created before specs existed — the spec panel
+	// stays hidden then.
+	spec_markdown?: string | null;
+	// Plan-approval gate (model 2): 'required' drafts must be approved before
+	// start; 'exempt' (template/schedule origins) skip the gate entirely.
+	// Absent on pre-gate payloads — treat as no gate.
+	plan_approval?: "required" | "exempt";
+	// Set when the owner approved the exact graph+spec hash on screen. Any edit
+	// after this makes the approval stale (start refuses 409 plan_approval_stale).
+	plan_approved_at?: string | null;
 	worktree?: JobWorktree;
 	// Satpam supervision timeline (slice 12); attached only when non-empty.
 	satpam?: SatpamIntervention[];
