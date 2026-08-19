@@ -64,8 +64,7 @@ from . import workflows as wf
 from . import master_focus
 from .graph_advancers import GraphAdvancers  # pyright: ignore[reportMissingImports]
 from .envelope import Envelope, render_envelope
-from .graph_executor import GRAPH_NODE_RUN_KIND, SCRIPT_NODE_RUN_KIND, GraphExecutor  # pyright: ignore[reportMissingImports]
-from .script_runner import ScriptRunner  # pyright: ignore[reportMissingImports]
+from .graph_executor import GRAPH_NODE_RUN_KIND, GraphExecutor  # pyright: ignore[reportMissingImports]
 from .run_reaper import RunReaper
 from .satpam import Satpam
 from .run_summaries import RunSummaries
@@ -146,7 +145,6 @@ class RunWorker:
         self.advancers = RunAdvancers(app)
         self.graph_executor = GraphExecutor(app)
         self.graph_advancers = GraphAdvancers(app, self.graph_executor)
-        self.script_runner = ScriptRunner(app, self)
         self.prompting = RunPrompting(app)
         self.outputs = RunOutputs(app)
         self.drafts = RunDrafts(app)
@@ -1457,45 +1455,6 @@ class RunWorker:
                 "SELECT mode FROM sessions WHERE id = ?", (session_id,)
             ).fetchone()
             session_mode = (mode_row["mode"] if mode_row else None) or "chat"
-            # Deterministic script step (T6): executed as a subprocess by the
-            # script runner, never through a runner/ACP session. Everything
-            # below this point is agent-session machinery it must not touch.
-            if str(run.get("kind") or "") == SCRIPT_NODE_RUN_KIND:
-                script_activity_lease = None
-                if project_id:
-                    script_project = db.execute(
-                        "SELECT id, path FROM projects WHERE id = ?",
-                        (project_id,),
-                    ).fetchone()
-                    if script_project and script_project["path"]:
-                        with container_mutation_lock(db, script_project):
-                            script_activity_lease = acquire_container_activity_lease(
-                                db,
-                                script_project,
-                            )
-                try:
-                    if script_activity_lease is None:
-                        await self.script_runner.execute(run)
-                    else:
-                        await self.script_runner.execute(
-                            run,
-                            activity_lease=script_activity_lease,
-                        )
-                finally:
-                    if script_activity_lease is not None and not getattr(
-                        script_activity_lease,
-                        "_retained_for_writer_tree",
-                        False,
-                    ):
-                        # Only release after script_runner proved tree exit.
-                        # Unproven stops transfer the lease to a tree monitor.
-                        if not getattr(
-                            script_activity_lease,
-                            "_released",
-                            False,
-                        ):
-                            script_activity_lease.release()
-                return
             hermes_home = run["hermes_home"] or ""
             spec = runner_spec(run["runner_id"])
             credential_target = (spec, str(hermes_home))

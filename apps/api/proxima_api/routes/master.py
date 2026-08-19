@@ -40,7 +40,7 @@ from ..runner_specs import (
     runner_is_selectable,
 )
 from ..run_projection import canonicalize_api_timestamps
-from ..schemas import GraphScriptApproveRequest, JobRejectRequest
+from ..schemas import JobRejectRequest
 from ..task_state_events import append_task_update, enqueue_master_recovery
 
 
@@ -973,40 +973,6 @@ def register(app, deps):
                     "created_at": row["updated_at"],
                 }
             )
-        read_script = getattr(app.state, "master_read_node_script", None)
-        if read_script:
-            for row in (
-                db()
-                .execute(
-                    "SELECT ns.node_id, j.id AS job_id, j.title, j.updated_at, j.origin_master_session_id FROM node_states ns "
-                    "JOIN jobs j ON j.id = ns.job_id WHERE ns.status = 'failed' "
-                    "AND ns.error LIKE 'script_approval_required:%' ORDER BY j.updated_at DESC"
-                )
-                .fetchall()
-            ):
-                try:
-                    script = read_script(row["job_id"], row["node_id"], user)
-                except HTTPException:
-                    continue
-                items.append(
-                    {
-                        "id": f"script:{row['job_id']}:{row['node_id']}",
-                        "kind": "script_trust",
-                        "title": f"Approve {script['script']} · sha256 {script['sha256']}",
-                        "target": {
-                            "view": "workflows",
-                            "job_id": row["job_id"],
-                            "engine": "graph",
-                            "node_id": row["node_id"],
-                            "sha256": script["sha256"],
-                            "origin_master_session_id": row["origin_master_session_id"],
-                        },
-                        "inline_ok": True,
-                        "actions": ["approve"],
-                        "status": "open",
-                        "created_at": row["updated_at"],
-                    }
-                )
         for row in (
             db()
             .execute(
@@ -1299,32 +1265,6 @@ def register(app, deps):
                 raise HTTPException(
                     status_code=409, detail="job review service is unavailable"
                 )
-            return _acted(item_id, action)
-        if item_id.startswith("script:"):
-            parts = item_id.split(":", 2)
-            if len(parts) != 3 or action != "approve":
-                raise HTTPException(status_code=400, detail="action is not available")
-            job_id, node_id = _as_int(parts[1]), parts[2]
-            current = next(
-                (item for item in _attention_items(user) if item["id"] == item_id), None
-            )
-            if not current or not current["inline_ok"]:
-                raise HTTPException(
-                    status_code=409, detail="script approval is no longer active"
-                )
-            approve_script = getattr(app.state, "master_approve_node_script", None)
-            if not approve_script:
-                raise HTTPException(
-                    status_code=409, detail="script approval service is unavailable"
-                )
-            approve_script(
-                job_id,
-                node_id,
-                GraphScriptApproveRequest(
-                    expected_sha256=str(current["target"]["sha256"])
-                ),
-                user,
-            )
             return _acted(item_id, action)
         if item_id.startswith("satpam:"):
             intervention_id = _as_int(item_id.split(":", 1)[1])

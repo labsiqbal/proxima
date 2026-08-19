@@ -1467,60 +1467,6 @@ def test_unattended_supervisor_enforces_turn_budget_and_surfaces_clean_stop(
     assert any(item["kind"] == "master_budget" for item in attention)
 
 
-def test_script_trust_attention_shows_hash_and_uses_in_process_approval(tmp_path: Path):
-    app, client = _client(tmp_path)
-    project = client.get("/api/projects").json()["projects"][0]
-    project_root = Path(project["path"]) / "ops"
-    (project_root / "scripts").mkdir(exist_ok=True)
-    script_bytes = b"print('ok')\n"
-    (project_root / "scripts" / "hello.py").write_bytes(script_bytes)
-    job = client.post(
-        "/api/graph/jobs",
-        json={
-            "title": "Script plan",
-            "project_slug": project["slug"],
-            "graph": {
-                "nodes": [
-                    {
-                        "id": "script",
-                        "name": "Script",
-                        "type": "script",
-                        "command": "hello.py",
-                        "output_kind": "text",
-                    }
-                ],
-                "edges": [],
-            },
-        },
-    ).json()
-    import hashlib
-
-    digest = hashlib.sha256(script_bytes).hexdigest()
-    app.state.db.execute("UPDATE jobs SET status='review' WHERE id=?", (job["id"],))
-    app.state.db.execute(
-        "UPDATE node_states SET status='failed', error=? WHERE job_id=? AND node_id='script'",
-        (f"script_approval_required: scripts/hello.py (sha256 {digest})", job["id"]),
-    )
-
-    attention = client.get("/api/attention").json()["items"]
-    item = next(item for item in attention if item["kind"] == "script_trust")
-    assert digest in item["title"]
-    assert item["inline_ok"] is True
-    assert item["run_projection"]["status"] == "failed"
-    assert item["created_at"].endswith("Z")
-    approved = client.post(
-        f"/api/attention/{item['id']}/act", json={"action": "approve"}
-    )
-    assert approved.status_code == 200
-    assert (
-        app.state.db.execute(
-            "SELECT content_hash FROM script_trust WHERE project_id = (SELECT id FROM projects WHERE slug=?)",
-            (project["slug"],),
-        ).fetchone()["content_hash"]
-        == digest
-    )
-
-
 def test_permission_attention_closes_when_choice_is_delivered(tmp_path: Path):
     app, client = _client(tmp_path)
     session = client.post("/api/sessions", json={"title": "Permission"}).json()

@@ -257,12 +257,11 @@ GRAPH_ARCHITECT_SYSTEM = (
     "a DAG of jobs. Extract the repeatable process, not merely the last message. "
     "Respond with ONLY one JSON object and no prose: "
     '{"name": str, "description": str, "category": str, "spec_markdown": str, "graph": {'
-    '"nodes": [{"id": str, "type": "agent|script", "name": str, "instruction": str, '
+    '"nodes": [{"id": str, "type": "agent", "name": str, "instruction": str, '
     '"expected_output": str, "output_kind": "text|json|artifact-ref", '
     '"output_schema": object|null, "review_required": bool, '
     '"acceptance": str, "spec_ref": str|null, '
     '"target": str|null, "target_ambiguous": bool, "target_question": str|null, '
-    '"command": str|null, "args": [str], '
     '"depends_on": [node_id]}], "edges": [{"from": node_id, "to": node_id}]}}. '
     "spec_markdown is the plan SPEC the owner reviews and approves before anything "
     "runs: concise markdown with the goal, the context that matters, the decisions "
@@ -293,16 +292,10 @@ GRAPH_ARCHITECT_SYSTEM = (
     "A job that overruns its quota is auto-continued a limited number of times as a "
     "safety net - continuation is the safety net, not the plan; never size a job "
     "assuming it will get extra turns.\n"
-    'A job may be type "script" instead of "agent": a deterministic step that '
-    "runs a saved script from the project's scripts/ library with NO AI involved - "
-    "free and repeatable. Use it ONLY for steps needing no judgment (fetch, convert, "
-    "check, publish) AND only with a script that already exists in the library below: "
-    'set command to the script\'s path and args to its CLI arguments ("{{var}}" '
-    "placeholders fill from the workflow input). A script step receives upstream "
-    "outputs as JSON on stdin, its stdout is the step's output (declare output_kind "
-    "to match what it prints), and script steps take no target/expected_output. "
-    "Never invent a script that does not exist - a step that would first need its "
-    "script written is an agent job (which may save the script for future plans)."
+    "Every job is an agent job. When a step is mechanical and a saved script for it "
+    "already exists in the project's script library (listed below), the agent job's "
+    "instruction should say to run it (e.g. `scripts/<name>` via the shell) rather "
+    "than redoing the work by hand."
 )
 
 # Appended to the graph architect prompt so targets name real areas instead of
@@ -325,19 +318,18 @@ def _code_areas_block(code_areas: list[str]) -> str:
 
 
 def _scripts_block(scripts: list[dict[str, str]]) -> str:
-    """The slicer's view of the script library (T6 #3): what exists is what a
-    script step may reference — reuse awareness, per-project like code areas."""
+    """The slicer's view of the script library: which saved scripts exist, so an
+    agent job's instruction can name one to run instead of redoing the work —
+    reuse awareness, per-project like code areas."""
     if not scripts:
-        return (
-            "\nPROJECT SCRIPT LIBRARY: empty - this plan may not contain script "
-            "jobs; every job must be an agent job."
-        )
+        return ""
     listed = "; ".join(
         f'"{s["rel_path"]}"' + (f" ({s['description']})" if s.get("description") else "")
         for s in scripts
     )
     return (
-        f"\nPROJECT SCRIPT LIBRARY (the only valid script-job commands): {listed}."
+        f"\nPROJECT SCRIPT LIBRARY (saved scripts an agent job may run via the "
+        f"shell): {listed}."
     )
 
 

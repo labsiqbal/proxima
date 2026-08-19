@@ -5,7 +5,6 @@ import {
   answerGraphNode,
   approveGraphJob,
   approveGraphNode,
-  approveGraphNodeScript,
   approveGraphPlan,
   createGraphJob,
   deleteGraphJob,
@@ -22,7 +21,6 @@ import {
   updateGraphPlan,
 } from '../api/graph'
 import { listSchedules } from '../api/schedules'
-import { listTree } from '../api/files'
 import {
   cronHint,
   DEFAULT_GRAPH_SCHEDULE,
@@ -37,7 +35,6 @@ import { listProjectAreas } from '../api/projects'
 import { IconArtifacts, IconLock, IconPencil, IconPlus, IconSearch, IconTrash } from '../components/shell/icons'
 import { GraphCanvas, stateFor, statusLabel } from '../components/workflows/GraphCanvas'
 import { SatpamCard } from '../components/tasks/SatpamCard'
-import { ScriptApprovalCard } from '../components/workflows/ScriptApprovalCard'
 import { SaveTemplateModal, WorkflowInputsEditor } from '../components/workflows/SaveTemplateModal'
 import { MentionTextarea } from '../components/ui/MentionTextarea'
 import { confirmDialog } from '../components/ui/Dialog'
@@ -493,8 +490,8 @@ export function GraphScreen({
           if (mounted.current) {
             setSaveState('error')
             setError(String(cause))
-            // A validation refusal names the offending node ("script node
-            // 'script-2' …"): open the inspector on it so the owner sees what
+            // A validation refusal names the offending node ("… node
+            // 'step-2' …"): open the inspector on it so the owner sees what
             // holds the save hostage, not just a global error.
             const namedNode = /node '([^']+)'/.exec(String(cause))?.[1]
             if (namedNode && latestDraft.current?.graph.nodes.some(node => node.id === namedNode)) {
@@ -1023,23 +1020,6 @@ export function GraphScreen({
     return () => { live = false }
   }, [token, mentionSlug, areasBySlug])
   const codeAreas = (mentionSlug ? areasBySlug[mentionSlug] : undefined) ?? []
-  // Script nodes run library scripts only, so the picker lists the project's
-  // scripts/ folder — a node can never point at a script that does not exist
-  // (an empty command fails the whole plan save with a 422).
-  const [scriptOptions, setScriptOptions] = React.useState<string[] | null>(null)
-  const selectedNodeType = plan?.nodes.find(node => node.id === selectedId)?.type
-  React.useEffect(() => {
-    if (!mentionSlug || selectedNodeType !== 'script') { setScriptOptions(null); return }
-    let live = true
-    listTree(token, mentionSlug, 'scripts')
-      .then(res => {
-        if (live && mounted.current) {
-          setScriptOptions(res.entries.filter(entry => entry.type === 'file').map(entry => entry.name).sort())
-        }
-      })
-      .catch(() => { if (live && mounted.current) setScriptOptions([]) })
-    return () => { live = false }
-  }, [token, mentionSlug, selectedNodeType])
   const mentionItems = useProjectMentionItems(token, mentionSlug)
 
   React.useEffect(() => {
@@ -1237,23 +1217,6 @@ export function GraphScreen({
     } finally {
       releaseOwnedBusy('create')
     }
-  }
-
-  function addScriptNode() {
-    if (!plan) return
-    let index = plan.nodes.length + 1
-    while (plan.nodes.some(node => node.id === `script-${index}`)) index += 1
-    const node: GraphNodeDefinition = {
-      id: `script-${index}`,
-      type: 'script',
-      name: 'Run a script',
-      instruction: '',
-      command: '',
-      output_kind: 'text',
-      ...freeSlot(plan),
-    }
-    setPlan({ ...plan, nodes: [...plan.nodes, node] })
-    setSelectedId(node.id)
   }
 
   function addTrigger() {
@@ -2137,7 +2100,6 @@ export function GraphScreen({
               onConnect={connect}
               onDisconnect={disconnect}
               onAddNode={addNode}
-              onAddScript={addScriptNode}
               onAddTrigger={addTrigger}
               hasTrigger={plan.nodes.some(node => node.type === 'trigger')}
             />
@@ -2202,35 +2164,6 @@ export function GraphScreen({
                     Scheduled runs never ask for per-run input. Leave this schedule Off, then open Schedules to configure durable bindings before turning it On. Manual intake stays available for explicit Run.
                   </p>
                 </div>}
-              </> : definition.type === 'script' ? <>
-                <label>Script<select
-                  value={definition.command ?? ''}
-                  onChange={event => updateSelected({ command: event.target.value })}
-                >
-                  <option value="">Choose a script…</option>
-                  {(scriptOptions ?? []).map(name => <option key={name} value={name}>{name}</option>)}
-                  {definition.command && !(scriptOptions ?? []).includes(definition.command)
-                    ? <option value={definition.command}>{definition.command} (not in scripts/)</option>
-                    : null}
-                </select></label>
-                {scriptOptions !== null && scriptOptions.length === 0 && !definition.command ? <p className="muted graph-field-note">
-                  No saved scripts in this project yet — when a run needs one, the agent creates it into scripts/ and it becomes pickable here.
-                </p> : null}
-                <label>Arguments <span className="muted">(one per line; {'{{input}}'} fills from the plan input)</span><textarea
-                  rows={3}
-                  value={(definition.args ?? []).join('\n')}
-                  onChange={event => updateSelected({ args: event.target.value.split('\n') })}
-                /></label>
-                <p className="muted graph-field-note">
-                  This step runs the saved script — no AI involved, so it's fast, free, and
-                  repeatable. It gets the earlier steps' results as JSON on its input; what it
-                  prints becomes this step's output. The first time a script (or a changed
-                  script) runs, the plan pauses for your one-time approval.
-                </p>
-                <label>Output contract<select value={definition.output_kind} onChange={event => updateSelected({ output_kind: event.target.value as GraphOutputKind })}>
-                  {OUTPUT_KINDS.map(kind => <option key={kind} value={kind}>{kind}</option>)}
-                </select></label>
-                <label className="graph-check"><input type="checkbox" checked={!!definition.review_required} onChange={event => updateSelected({ review_required: event.target.checked })} />Require human review</label>
               </> : <>
                 <label>Instruction<MentionTextarea rows={5} items={mentionItems} value={definition.instruction} onChange={value => updateSelected({ instruction: value })} ariaLabel="Node instruction" /></label>
                 {/* Ticket metadata from the slicer (model 2) — read-only context
@@ -2344,13 +2277,11 @@ export function GraphScreen({
                     chain conversationally, so the instruction can be judged before
                     Approve & start. No job state is touched. */}
                 {definition.type !== 'trigger' && (() => {
-                  const testable = definition.type === 'script'
-                    ? !!(definition.command ?? '').trim()
-                    : !!definition.instruction.trim()
+                  const testable = !!definition.instruction.trim()
                   return <button
                     className="ghost-button"
                     disabled={!testable}
-                    title={testable ? undefined : definition.type === 'script' ? 'Name a script first' : 'Write an instruction first'}
+                    title={testable ? undefined : 'Write an instruction first'}
                     onClick={() => { setChatOpen(true); setPendingTest(definition.id) }}
                   >Test in chat</button>
                 })()}
@@ -2359,9 +2290,7 @@ export function GraphScreen({
             </div> : <div className="graph-run-detail">
               <p>{definition.type === 'trigger'
                 ? 'Manual trigger — this plan starts when you press start.'
-                : definition.type === 'script'
-                  ? `⚡ Runs the saved script scripts/${definition.command}${definition.args?.length ? ` with: ${definition.args.join(' ')}` : ''} — no AI involved.`
-                  : definition.instruction || 'No instruction.'}</p>
+                : definition.instruction || 'No instruction.'}</p>
               {definition.expected_output && <div className="graph-node-detail">
                 <p className="graph-eyebrow">Expected output</p><p>{definition.expected_output}</p>
               </div>}
@@ -2383,8 +2312,7 @@ export function GraphScreen({
                     : `Repo — ${definition.target === '.' ? 'the project root' : definition.target}`}
                 </dd></div>}
                 <div><dt>Output</dt><dd>{definition.output_kind}</dd></div>
-                {definition.type === 'script' && <div><dt>Script</dt><dd>scripts/{definition.command}</dd></div>}
-                {definition.type !== 'trigger' && definition.type !== 'script' && <div><dt>Agent</dt><dd>
+                {definition.type !== 'trigger' && <div><dt>Agent</dt><dd>
                   {profiles.find(profile => profile.id === definition.profile_id)?.name ?? 'Run default'}
                 </dd></div>}
                 <div><dt>Attempt</dt><dd>{selectedState?.run_id ?? '—'}</dd></div>
@@ -2404,20 +2332,7 @@ export function GraphScreen({
                   onClick={() => void act('answer', () => answerGraphNode(token, job.id, definition.id, answerText.trim()), 'Decision sent — the job is re-running with it.')}
                 >{busy === 'answer' ? 'Sending…' : 'Answer & resume'}</button>
               </div>}
-              {/* A script blocked on trust is not a malfunction — it is the one-time
-                  approval surface (T6). The card shows the script's actual content +
-                  sha256 (audit F4: approve bytes, not a filename); approving echoes
-                  that hash so a swapped file is refused, then reruns the step. */}
-              {definition.type === 'script' && selectedState?.status === 'failed' && selectedState.error?.startsWith('script_approval_required') ? <ScriptApprovalCard
-                token={token}
-                jobId={job.id}
-                nodeId={definition.id}
-                command={definition.command ?? ''}
-                approving={busy === 'approve-script'}
-                disabled={!!busy}
-                onApprove={sha256 => void act('approve-script', () => approveGraphNodeScript(token, job.id, definition.id, sha256), 'Script approved — the step is running again.')}
-              />
-              : selectedState?.error && <p className="error-text">{selectedState.error}</p>}
+              {selectedState?.error && <p className="error-text">{selectedState.error}</p>}
               {selectedState?.output != null ? <pre className="graph-output">{outputText(selectedState)}</pre> : <p className="muted">No validated output yet.</p>}
               {['review', 'done'].includes(job.status) && selectedState && ['done', 'review', 'failed'].includes(selectedState.status) && <>
                 <label>Correct output<textarea rows={8} value={outputEdit} onChange={event => setOutputEdit(event.target.value)} /></label>

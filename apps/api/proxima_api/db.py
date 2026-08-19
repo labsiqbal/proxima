@@ -1442,10 +1442,10 @@ CREATE TABLE IF NOT EXISTS satpam_interventions (
   resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_satpam_interventions_job ON satpam_interventions(job_id, id);
--- One-time script approvals (Phase-1 slice 6, T6): a library script runs as a
--- deterministic plan step only after the owner approved its exact bytes once.
--- One row per (project, scripts/-relative path) holding the approved sha256;
--- editing the script changes its hash, which is what forces re-approval.
+-- One-time script approvals (Phase-1 slice 6, T6). INERT HISTORY: the script
+-- node type was retired (migration 67 converts stored script nodes to agent
+-- nodes), so nothing reads or writes this table anymore; it stays so existing
+-- installs keep their approval record.
 CREATE TABLE IF NOT EXISTS script_trust (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

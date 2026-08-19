@@ -17,7 +17,7 @@ The two axes are independent on purpose:
 
 **One id space.** ``item_key`` is the public identifier. Rows created directly by
 a producer get ``attention:{id}``; items the attention route derives from other
-tables (job reviews, node-script trust, satpam restarts) are recorded here under
+tables (job reviews, satpam restarts) are recorded here under
 the same synthetic id the route has always exposed (``job:12``), so the header,
 the Inbox and ``POST /api/attention/{id}/act`` all address the same thing.
 

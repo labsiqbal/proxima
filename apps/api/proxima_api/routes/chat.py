@@ -822,9 +822,9 @@ def register(app, deps):
         # area, so it must be told which ones exist. No project ⇒ no code areas
         # ⇒ every job targets ops.
         code_areas: list[str] = []
-        # The script library catalog (T6): the slicer may emit deterministic
-        # script jobs, but only for scripts that actually exist — so it is told
-        # exactly what the library holds (empty ⇒ agent jobs only).
+        # The script library catalog: agents still create and run saved scripts
+        # inside ordinary agent runs, so the slicer is told exactly what the
+        # library holds and can name an existing script in a job's instruction.
         scripts_catalog: list[dict[str, str]] = []
         if session["project_id"]:
             code_areas = [

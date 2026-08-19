@@ -16,7 +16,12 @@ from proxima_api.db import (
     init_db,
 )
 from proxima_api.master_persistence import MasterPersistenceError
-from proxima_api.migrations import MIGRATIONS, current_version, run_migrations
+from proxima_api.migrations import (
+    MIGRATIONS,
+    _convert_script_nodes_to_agent,
+    current_version,
+    run_migrations,
+)
 
 
 def _add_foo(conn):
@@ -542,9 +547,10 @@ def test_v48_retains_published_successor_ordering_gap(tmp_path: Path):
         64,
         65,
         66,
+        67,
     ]
     assert run_migrations(conn, str(db_path)) == []
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     gap = dict(
         conn.execute(
             "SELECT id, task_event_id, recovery_json, state, "
@@ -706,6 +712,7 @@ def test_v48_keeps_unpublished_recoveries_strictly_orderable(
         64,
         65,
         66,
+        67,
     ]
     assert [
         tuple(row)
@@ -828,9 +835,10 @@ def test_v50_schema_separates_markers_and_recovery_coverage(
         64,
         65,
         66,
+        67,
     ]
     assert run_migrations(conn, str(db_path)) == []
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     assert {
         row[1] for row in conn.execute("PRAGMA table_info(task_recovery_outbox)")
     } == {
@@ -1015,6 +1023,7 @@ def test_v49_detects_reversals_and_aggregates_corrections_per_task(
         64,
         65,
         66,
+        67,
     ]
     assert run_migrations(conn, str(db_path)) == []
     assert [
@@ -1190,7 +1199,7 @@ def test_v50_preserves_multiple_delivered_v47_markers_before_v48(
     conn.commit()
 
     init_db(conn)
-    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert run_migrations(conn, str(db_path)) == []
     after_corrections = [
         tuple(row)
@@ -1295,7 +1304,7 @@ def test_v50_recovers_multiple_delivered_markers_from_v48_history(
         ).fetchall()
     ] == sorted(correction_ids)
 
-    assert run_migrations(conn, str(db_path)) == [50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert [
         int(row["id"])
         for row in conn.execute(
@@ -1364,7 +1373,7 @@ def test_v50_records_pre_staging_identity_loss_without_inventing_markers(
     conn.execute("DROP TABLE task_recovery_delivered_marker_staging_gaps")
     conn.execute("DROP TABLE task_recovery_delivered_marker_staging")
 
-    assert run_migrations(conn, str(db_path)) == [50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert (
         conn.execute("SELECT COUNT(*) FROM task_recovery_corrections").fetchone()[0]
         == 0
@@ -1410,7 +1419,7 @@ def test_recovery_audit_identity_survives_task_source_deletion(
         for index, correction_id in enumerate(correction_ids, start=1)
     ]
     init_db(conn)
-    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     source_before = [
         (int(row["id"]), int(row["task_event_id"]))
         for row in conn.execute(
@@ -1547,7 +1556,7 @@ def test_recovery_source_identity_survives_event_and_later_cascades(
         "recovery-source-event-cascade.db",
     )
     init_db(conn)
-    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     source_before = [
         (int(row["id"]), int(row["task_event_id"]))
         for row in conn.execute(
@@ -1679,7 +1688,7 @@ def test_v52_completes_partial_recovery_tombstone_atomically(
         == 0
     )
 
-    assert run_migrations(conn, str(db_path)) == [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert run_migrations(conn, str(db_path)) == []
     tombstone = dict(
         conn.execute(
@@ -1785,7 +1794,7 @@ def test_v53_repairs_v51_node_session_guess_from_event_provenance(
         == node_session_id
     )
 
-    assert run_migrations(conn, str(db_path)) == [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert run_migrations(conn, str(db_path)) == []
     assert (
         conn.execute(
@@ -1871,7 +1880,7 @@ def test_v53_never_promotes_mixed_graph_sessions_to_task_identity(
         == node_session_ids[0]
     )
 
-    assert run_migrations(conn, str(db_path)) == [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]
+    assert run_migrations(conn, str(db_path)) == [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67]
     assert (
         conn.execute(
             "SELECT task_session_id FROM task_recovery_history_tombstones "
@@ -2329,9 +2338,10 @@ def test_schema_31_to_35_is_idempotent_and_preserves_replay_contract(
         64,
         65,
         66,
+        67,
     ]
     assert run_migrations(conn, str(db_path)) == []
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     assert {row[1] for row in conn.execute("PRAGMA table_info(master_tool_calls)")} == {
         "id",
         "master_session_id",
@@ -3066,8 +3076,9 @@ def test_v28_migrates_schema_27_alpha_data_without_rewriting_backbone_rows(
         64,
         65,
         66,
+        67,
     ]
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     assert (
         conn.execute(
             "SELECT path_identity FROM projects WHERE id = ?",
@@ -3179,8 +3190,9 @@ def test_v29_and_v30_add_safe_task_dependency_contracts_to_schema_28(
         64,
         65,
         66,
+        67,
     ]
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     assert "blocked_reason" in {
         row[1] for row in conn.execute("PRAGMA table_info(jobs)")
     }
@@ -3422,9 +3434,10 @@ def test_v36_and_v37_graph_lifecycle_upgrade_and_idempotent(tmp_path: Path):
         64,
         65,
         66,
+        67,
     ]
     assert run_migrations(conn, str(db_path)) == []
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
 
     columns = {row[1] for row in conn.execute("PRAGMA table_info(graph_states)")}
     assert {
@@ -3546,8 +3559,9 @@ def test_v39_preserves_epoch_identity_and_recovers_pending_fleet(
         64,
         65,
         66,
+        67,
     ]
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
     state = conn.execute(
         "SELECT pending_focus, pending_container_id "
         "FROM master_focus_state WHERE master_session_id = 3"
@@ -3672,6 +3686,7 @@ def test_v40_persists_task_focus_after_origin_message_deletion(
         64,
         65,
         66,
+        67,
     ]
     captured = conn.execute(
         "SELECT origin_focus_epoch_id, origin_focus_captured "
@@ -3824,6 +3839,7 @@ def test_v42_preserves_historical_master_scope_after_container_deletion(
         64,
         65,
         66,
+        67,
     ]
     conn.execute("DELETE FROM projects WHERE id = 7")
     context = conn.execute(
@@ -3992,7 +4008,7 @@ def test_v56_versions_turn_journal_root_semantics(tmp_path: Path):
         row[1] for row in conn.execute("PRAGMA table_info(turn_file_journals)")
     }
     assert run_migrations(conn, str(db_path)) == []
-    assert current_version(conn) == 66
+    assert current_version(conn) == 67
 
 
 def _plant_pre_66_linear_rows(conn: sqlite3.Connection) -> dict[str, int]:
@@ -4079,7 +4095,7 @@ def test_v66_converts_linear_templates_and_queued_jobs(tmp_path: Path):
     conn.execute("DELETE FROM schema_migrations WHERE version >= 66")
     conn.commit()
 
-    assert run_migrations(conn, str(db_path)) == [66]
+    assert run_migrations(conn, str(db_path)) == [66, 67]
 
     # The linear recipe becomes a graph template: trigger carries the intake
     # form, one agent node per step, chain edges, steps cleared.
@@ -4168,7 +4184,7 @@ def test_v66_is_idempotent(tmp_path: Path):
     ids = _plant_pre_66_linear_rows(conn)
     conn.execute("DELETE FROM schema_migrations WHERE version >= 66")
     conn.commit()
-    assert run_migrations(conn, str(db_path)) == [66]
+    assert run_migrations(conn, str(db_path)) == [66, 67]
     snapshot = (
         conn.execute(
             "SELECT graph FROM workflows WHERE id = ?", (ids["linear_workflow"],)
@@ -4189,6 +4205,172 @@ def test_v66_is_idempotent(tmp_path: Path):
         ).fetchone()["graph"],
         conn.execute("SELECT COUNT(*) FROM node_states").fetchone()[0],
     ) == snapshot
+
+
+def _plant_pre_67_script_graphs(conn: sqlite3.Connection) -> dict[str, int]:
+    """Stored graphs with script nodes, a clean agent-only graph, and one
+    unparseable graph — the fleet migration 67 must sort through."""
+    script_workflow_id = conn.execute(
+        "INSERT INTO workflows(name, graph, steps, inputs) VALUES (?, ?, '[]', '[]')",
+        (
+            "Script plan",
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "id": "start",
+                            "type": "trigger",
+                            "name": "Start",
+                            "output_kind": "json",
+                        },
+                        {
+                            "id": "fetch",
+                            "type": "script",
+                            "name": "Fetch",
+                            "command": "scripts/fetch.sh",
+                            "args": ["{{site}}", "--fast"],
+                            "output_kind": "json",
+                            "review_required": True,
+                        },
+                        {
+                            "id": "report",
+                            "type": "agent",
+                            "name": "Report",
+                            "instruction": "write it",
+                        },
+                    ],
+                    "edges": [
+                        {"from": "start", "to": "fetch"},
+                        {"from": "fetch", "to": "report"},
+                    ],
+                }
+            ),
+        ),
+    ).lastrowid
+    script_job_id = conn.execute(
+        "INSERT INTO jobs(title, status, engine, graph) "
+        "VALUES (?, 'queued', 'graph', ?)",
+        (
+            "Script job",
+            json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "id": "count",
+                            "type": "script",
+                            "name": "Count",
+                            "command": "seo/count.py",
+                        }
+                    ],
+                    "edges": [],
+                }
+            ),
+        ),
+    ).lastrowid
+    clean_job_id = conn.execute(
+        "INSERT INTO jobs(title, status, engine, graph) "
+        "VALUES (?, 'queued', 'graph', ?)",
+        (
+            "Clean job",
+            json.dumps(
+                {
+                    "nodes": [
+                        {"id": "a", "type": "agent", "name": "A", "instruction": "do a"}
+                    ],
+                    "edges": [],
+                }
+            ),
+        ),
+    ).lastrowid
+    corrupt_workflow_id = conn.execute(
+        "INSERT INTO workflows(name, graph, steps, inputs) VALUES (?, ?, '[]', '[]')",
+        ("Corrupt plan", "{not json"),
+    ).lastrowid
+    return {
+        "script_workflow": int(script_workflow_id),
+        "script_job": int(script_job_id),
+        "clean_job": int(clean_job_id),
+        "corrupt_workflow": int(corrupt_workflow_id),
+    }
+
+
+def test_v67_converts_script_nodes_to_agent_nodes(tmp_path: Path):
+    db_path = tmp_path / "script-nodes.db"
+    conn = connect(db_path)
+    init_db(conn, [], None, None)
+    run_migrations(conn, str(db_path))
+    ids = _plant_pre_67_script_graphs(conn)
+    clean_before = conn.execute(
+        "SELECT graph FROM jobs WHERE id = ?", (ids["clean_job"],)
+    ).fetchone()["graph"]
+    conn.execute("DELETE FROM schema_migrations WHERE version >= 67")
+    conn.commit()
+
+    assert run_migrations(conn, str(db_path)) == [67]
+
+    # A script node becomes an agent node: same identity and contract, the
+    # instruction carries the script invocation, command/args are gone.
+    graph = json.loads(
+        conn.execute(
+            "SELECT graph FROM workflows WHERE id = ?", (ids["script_workflow"],)
+        ).fetchone()["graph"]
+    )
+    fetch = graph["nodes"][1]
+    assert fetch["type"] == "agent"
+    assert fetch["id"] == "fetch"
+    assert fetch["name"] == "Fetch"
+    assert fetch["output_kind"] == "json"
+    assert fetch["review_required"] is True
+    assert fetch["instruction"] == (
+        "Run the saved script `scripts/fetch.sh` with arguments: {{site}} --fast "
+        "and report what it prints."
+    )
+    assert "command" not in fetch
+    assert "args" not in fetch
+    # Edges and the other nodes are untouched.
+    assert graph["edges"] == [
+        {"from": "start", "to": "fetch"},
+        {"from": "fetch", "to": "report"},
+    ]
+    assert graph["nodes"][0]["type"] == "trigger"
+    assert graph["nodes"][2]["type"] == "agent"
+
+    # No args → no arguments clause; the stored spelling canonicalizes.
+    job_graph = json.loads(
+        conn.execute(
+            "SELECT graph FROM jobs WHERE id = ?", (ids["script_job"],)
+        ).fetchone()["graph"]
+    )
+    assert job_graph["nodes"][0]["instruction"] == (
+        "Run the saved script `scripts/seo/count.py` and report what it prints."
+    )
+
+    # Graphs without script nodes stay byte-identical; unparseable JSON is
+    # skipped, not fatal.
+    assert (
+        conn.execute(
+            "SELECT graph FROM jobs WHERE id = ?", (ids["clean_job"],)
+        ).fetchone()["graph"]
+        == clean_before
+    )
+    assert (
+        conn.execute(
+            "SELECT graph FROM workflows WHERE id = ?", (ids["corrupt_workflow"],)
+        ).fetchone()["graph"]
+        == "{not json"
+    )
+
+    # Idempotent: a second application finds no script nodes and changes nothing.
+    snapshot = conn.execute(
+        "SELECT graph FROM workflows WHERE id = ?", (ids["script_workflow"],)
+    ).fetchone()["graph"]
+    _convert_script_nodes_to_agent(conn)
+    assert (
+        conn.execute(
+            "SELECT graph FROM workflows WHERE id = ?", (ids["script_workflow"],)
+        ).fetchone()["graph"]
+        == snapshot
+    )
 
 
 def _reshape_runs_and_restore_focus_column(conn):

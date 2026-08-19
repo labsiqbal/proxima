@@ -21,7 +21,6 @@ vi.mock('../api/graph', () => ({
   answerGraphNode: vi.fn(),
   approveGraphJob: vi.fn(),
   approveGraphNode: vi.fn(),
-  approveGraphNodeScript: vi.fn(),
   editGraphNodeOutput: vi.fn(),
   rerunGraphNode: vi.fn(),
 }))

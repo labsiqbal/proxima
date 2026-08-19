@@ -13,12 +13,10 @@ from fastapi import Depends, HTTPException, status
 from .. import (
     artifact_registry,
     master_decisions,
-    layout_map,
     refusals,
     repo_remote,
     schedule_policy,
     satpam,
-    scripts_library,
     state,
     workflows as wf,
     worktrees,
@@ -40,15 +38,10 @@ from ..schemas import (
     GraphJobStartRequest,
     GraphNodeAnswerRequest,
     GraphNodeOutputEditRequest,
-    GraphScriptApproveRequest,
     GraphTemplateSaveRequest,
 )
 from ..master_persistence import canonical_job_payload
 from ..task_state_events import append_task_update
-
-# The approval card renders the script body; cap what one response carries so a
-# runaway file cannot flood the UI. The sha256 always covers the WHOLE file.
-MAX_SCRIPT_PREVIEW_BYTES = 100_000
 
 
 def _as_int(value: Any) -> int:
@@ -143,8 +136,8 @@ def _trigger_node(graph: Mapping[str, Any]) -> dict[str, Any] | None:
 def _plan_approval_hash(graph_source: str, spec_markdown: str | None) -> str:
     """The hash-bound approval stamp (model 2): sha256 of the plan EXACTLY as
     stored - frozen graph text + the spec - so any accepted edit (graph or
-    spec) changes it and the previous approval reads as stale. Same precedent
-    as script trust: the owner approves bytes, not a description."""
+    spec) changes it and the previous approval reads as stale. The owner
+    approves bytes, not a description."""
     return hashlib.sha256(
         (graph_source + "\n" + (spec_markdown or "")).encode("utf-8")
     ).hexdigest()
@@ -747,8 +740,7 @@ def register(app, deps):
         """The hash-bound plan approval (model 2): the owner approves EXACTLY
         the plan they reviewed - the frozen graph text plus the spec, hashed
         as stored. Any accepted edit afterwards changes the hash and start
-        refuses with 409 plan_approval_stale until the owner re-approves.
-        Same "approve bytes, not a description" precedent as script trust."""
+        refuses with 409 plan_approval_stale until the owner re-approves."""
         job = graph_job_or_404(job_id, user)
         if job["status"] != "queued":
             raise HTTPException(
@@ -1131,168 +1123,6 @@ def register(app, deps):
                 raise exc
         app.state.worker.graph_executor.dispatch_ready(job_id)
         return graph_job_payload(graph_job_or_404(job_id, user))
-
-    def _script_node_file(job: sqlite3.Row, node_id: str) -> tuple[str, bytes]:
-        """Resolve a graph job's script node to (rel_path, current bytes) or
-        raise the shared 4xx ladder. One read — hash and display must come
-        from the same bytes (audit F4)."""
-        graph = normalize_graph(job["graph"] or "")
-        node = _graph_node(graph, node_id)
-        if node.get("type") != "script":
-            raise HTTPException(status_code=422, detail="this job step does not run a script")
-        if not job["project_id"]:
-            raise HTTPException(status_code=409, detail="script steps need a project container")
-        project = db().execute(
-            "SELECT id, path, path_identity FROM projects WHERE id = ?",
-            (job["project_id"],),
-        ).fetchone()
-        if not project or not project["path"]:
-            raise HTTPException(status_code=409, detail="this plan's project path is unavailable")
-        try:
-            rel = scripts_library.normalize_script_rel_path(str(node["command"]))
-            # The script library folder is per-project (layout map, prune C4).
-            script_path = scripts_library.resolve_script(
-                layout_map.project_layout(db(), project).dir("scripts"), rel
-            )
-            return rel, script_path.read_bytes()
-        except (scripts_library.ScriptResolutionError, OSError) as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    @app.get("/api/graph/jobs/{job_id}/nodes/{node_id}/script")
-    def read_node_script(
-        job_id: int,
-        node_id: str,
-        user: dict[str, Any] = Depends(current_user),
-    ):
-        """What the approval card shows (audit F4): the script's CURRENT bytes
-        and their sha256, read together, so the owner reviews the actual
-        content — never just a filename. The returned sha256 is what the
-        approve request must echo back."""
-        job = graph_job_or_404(job_id, user)
-        rel, data = _script_node_file(job, node_id)
-        shown = data[:MAX_SCRIPT_PREVIEW_BYTES]
-        return {
-            "script": f"scripts/{rel}",
-            "sha256": scripts_library.hash_bytes(data),
-            "content": shown.decode("utf-8", errors="replace"),
-            "truncated": len(data) > len(shown),
-            "trusted_sha256": scripts_library.trusted_hash(db(), _as_int(job["project_id"]), rel),
-        }
-
-    @app.post("/api/graph/jobs/{job_id}/nodes/{node_id}/approve-script")
-    def approve_node_script(
-        job_id: int,
-        node_id: str,
-        payload: GraphScriptApproveRequest,
-        user: dict[str, Any] = Depends(current_user),
-    ):
-        """The one-time, hash-bound script approval (T6 #5, captain's decision).
-
-        A script step blocked on trust and the plan is paused in review; this
-        records the script's CURRENT content hash as approved — recomputed from
-        the file now, never taken from the stored error. The request carries
-        the sha256 the owner actually reviewed (the approval card fetched
-        content + hash together via GET .../script); if the file on disk no
-        longer matches, the approval is refused with 409 instead of silently
-        trusting whatever an agent wrote in the meantime (audit F4). Then the
-        node reruns the same way an ordinary rerun does. Unchanged scripts
-        never come back here; an edited script's hash mismatch does.
-        """
-        job = graph_job_or_404(job_id, user)
-        ensure_correctable(job)
-        rel, data = _script_node_file(job, node_id)
-        digest = scripts_library.hash_bytes(data)
-        if payload.expected_sha256 != digest:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "the script's content changed on disk after you reviewed it "
-                    f"(reviewed sha256 {payload.expected_sha256[:12]}…, current {digest[:12]}…) "
-                    "— re-open the approval card to review the current version"
-                ),
-            )
-        graph = normalize_graph(job["graph"] or "")
-        conn = db()
-        approval_run_id: int | None = None
-        with app.state.db_lock:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = conn.execute(
-                    "SELECT * FROM node_states WHERE job_id = ? AND node_id = ?",
-                    (job_id, node_id),
-                ).fetchone()
-                if not row or row["status"] != "failed":
-                    raise HTTPException(
-                        status_code=409,
-                        detail="this step is not blocked on a script approval",
-                    )
-                scripts_library.record_trust(
-                    conn, _as_int(job["project_id"]), rel, digest, _as_int(user["id"])
-                )
-                conn.execute(
-                    "INSERT INTO audit_log(actor_user_id, action, target_type, target_id, metadata) "
-                    "VALUES (?, 'script.trust.approve', 'script', ?, ?)",
-                    (
-                        user["id"],
-                        f"{job['project_id']}:{rel}",
-                        json.dumps({"content_hash": digest, "job_id": job_id, "node_id": node_id}),
-                    ),
-                )
-                approval_run_id = row["run_id"]
-                stale = state.guarded_node_transition(
-                    conn,
-                    _as_int(row["id"]),
-                    "stale",
-                    ("failed",),
-                    _as_int(row["version"]),
-                    run_id=None,
-                    error=None,
-                    clear_started=True,
-                    clear_finished=True,
-                )
-                if not stale:
-                    raise HTTPException(status_code=409, detail="node changed concurrently")
-                mark_descendants_stale(conn, graph, job_id, node_id)
-                resumed = state.guarded_transition(
-                    conn,
-                    "jobs",
-                    job_id,
-                    "running",
-                    ("review", "done"),
-                    set_extra="updated_at=CURRENT_TIMESTAMP, finished_at=NULL",
-                )
-                if not resumed:
-                    raise HTTPException(status_code=409, detail="job changed concurrently")
-                conn.execute("COMMIT")
-            except Exception as exc:
-                _rollback(conn)
-                raise exc
-        # The approval belongs in the job timeline (T6 #4): attach it to the
-        # attempt that was blocked, whose session is the step's own thread.
-        if approval_run_id:
-            run_row = db().execute(
-                "SELECT session_id FROM runs WHERE id = ?", (approval_run_id,)
-            ).fetchone()
-            if run_row:
-                app.state.worker.add_event(
-                    _as_int(approval_run_id),
-                    _as_int(run_row["session_id"]),
-                    job["project_id"],
-                    "script.trust.approved",
-                    {
-                        "job_id": job_id,
-                        "node_id": node_id,
-                        "script": f"scripts/{rel}",
-                        "content_hash": digest,
-                    },
-                )
-        app.state.worker.graph_executor.dispatch_ready(job_id)
-        return graph_job_payload(graph_job_or_404(job_id, user))
-
-    # Global Attention reuses the exact hash-visible read/approve services in
-    # process rather than duplicating trust transitions or calling loopback HTTP.
-    app.state.master_read_node_script = read_node_script
-    app.state.master_approve_node_script = approve_node_script
 
     @app.post("/api/graph/jobs/{job_id}/approve")
     def approve_graph_job(

@@ -10,8 +10,8 @@ export type PlanJobRow = {
   node: GraphNodeDefinition
   status: GraphNodeState['status']
   error: string | null
-  // The node's validated output, for the compact result surfaces (a script
-  // row shows its last output line, T6). Null while nothing has run.
+  // The node's validated output, for the compact result surfaces.
+  // Null while nothing has run.
   output: unknown
   // Decision-hold (slice 12): the open question a parked node is waiting on.
   question: string | null
@@ -65,15 +65,6 @@ export function orderedPlanJobs(job: GraphJob): PlanJobRow[] {
       output: states.get(node.id)?.output ?? null,
       question: states.get(node.id)?.status === 'review' ? states.get(node.id)?.question ?? null : null,
     }))
-}
-
-/** The last non-empty line of a node's output — the at-a-glance result a script
- *  step shows on its card and list row (T6). Text output only; JSON is a
- *  structure, not a line. */
-export function lastOutputLine(output: unknown): string | null {
-  if (typeof output !== 'string') return null
-  const lines = output.split('\n').map(line => line.trim()).filter(Boolean)
-  return lines.length ? lines[lines.length - 1] : null
 }
 
 /**

@@ -84,7 +84,6 @@ function CanvasHarness({ plan }: { plan: WorkflowGraph }) {
     onConnect={vi.fn()}
     onDisconnect={vi.fn()}
     onAddNode={vi.fn()}
-    onAddScript={vi.fn()}
     onAddTrigger={vi.fn()}
     hasTrigger={false}
   />
@@ -112,7 +111,6 @@ function DragCanvasHarness({ initialPlan }: { initialPlan: WorkflowGraph }) {
     onConnect={vi.fn()}
     onDisconnect={vi.fn()}
     onAddNode={vi.fn()}
-    onAddScript={vi.fn()}
     onAddTrigger={vi.fn()}
     hasTrigger={false}
   />
@@ -576,7 +574,6 @@ describe('GraphCanvas refitting', () => {
         onConnect={vi.fn()}
         onDisconnect={vi.fn()}
         onAddNode={vi.fn()}
-        onAddScript={vi.fn()}
         onAddTrigger={vi.fn()}
         hasTrigger={false}
       />
@@ -643,7 +640,6 @@ describe('GraphCanvas refitting', () => {
           onConnect={onConnect}
           onDisconnect={vi.fn()}
           onAddNode={vi.fn()}
-          onAddScript={vi.fn()}
           onAddTrigger={vi.fn()}
           hasTrigger={false}
         />

@@ -372,9 +372,7 @@ export type WorkflowDraft = {
 
 export type GraphOutputKind = "text" | "json" | "artifact-ref";
 
-// "script" (slice 6, T6) is a deterministic step: it runs a saved script from the
-// project's scripts/ library — no LLM, no agent — under the same node state machine.
-export type GraphNodeType = "agent" | "trigger" | "script";
+export type GraphNodeType = "agent" | "trigger";
 // Entry mode stays on the trigger node rather than creating a separate execution path.
 export type GraphTriggerKind = "manual" | "scheduled";
 
@@ -421,11 +419,6 @@ export type GraphNodeDefinition = {
 	// Trigger nodes own the manual intake contract and scheduled cadence.
 	inputs?: WorkflowInput[];
 	schedule?: GraphScheduleConfig;
-	// Script nodes only: the library script this step runs (a path inside the
-	// project's scripts/ folder) plus its CLI args. First run — or any run after
-	// the script's bytes changed — needs a one-time approval (hash-bound trust).
-	command?: string;
-	args?: string[];
 	// The agent this step runs as. Null/absent = the job's own agent.
 	profile_id?: number | null;
 	// Canvas position. Absent until the owner drags the node, which is what lets

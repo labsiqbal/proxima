@@ -199,8 +199,8 @@ node as a ticket with `acceptance` (≤2-sentence done-criteria) and an optional
 input is stamped `plan_approval: "required"`; template runs and scheduler
 spawns are stamped `"exempt"` (a template was approved when it was saved).
 `POST /api/graph/jobs/{id}/approve-plan` records `plan_approved_at` plus a
-sha256 of the plan exactly as stored (frozen graph text + spec — the same
-hash-bound precedent as script trust). The start route refuses, as a layer
+sha256 of the plan exactly as stored (frozen graph text + spec — approve exactly
+what you saw). The start route refuses, as a layer
 above its optimistic-concurrency claim: 409 `plan_not_approved` when a
 required plan was never approved, 409 `plan_approval_stale` when any accepted
 edit (graph or spec, both queued-only via the PATCH) changed the hash since.
@@ -211,25 +211,16 @@ spec, `graph_executor.build_node_prompt` quotes it in a `<plan_spec>` block
 `acceptance` to the OUTPUT CONTRACT; jobs without a spec build the exact
 prompt they always did.
 
-**Script nodes (Phase-1 slice 6, T6):** a third node kind, `script`, is the
-deterministic step - it runs a saved script from the Container's physical `ops/scripts/`
-folder with no LLM. `graph_executor.py` dispatches it through the same runs queue as
-a `wf_script_node` run (same budget, quota, heartbeats, reaping); `RunWorker`
-branches on the kind and hands it to `script_runner.py`, which executes the script
-as a subprocess (exec array, the physical Ops Area as cwd, minimal env), feeds it the typed
-hand-off as JSON on stdin plus `{{var}}`-substituted CLI args, and validates stdout
-against the node's output contract through the ordinary `graph_advancers.py` path.
-Execution is gated by hash-bound trust (`script_trust`, `scripts_library.py`): an
-unapproved or changed script blocks the node with a `script_approval_required` error;
-the approval card fetches content + sha256 together (`GET …/nodes/{node_id}/script`)
-and the one-time `POST …/approve-script` approval echoes that hash (409 if the file
-changed after review — audit F4), records the sha256, and reruns the step. The
-runner hashes and executes the same in-memory bytes via a private temp copy, so a
-concurrent swap of the project file cannot run unapproved content.
-`scripts_library.scan_catalog` also feeds the reuse-awareness
-surfaces: the script catalog is injected into every project run preamble
+**Script nodes — removed 2026-08-20.** Plans have two node kinds, `agent` and
+`trigger`; the former third kind (`script`, T6) is gone, along with
+`script_runner.py`, the `wf_script_node` run kind, and the hash-bound
+`script_trust` approval flow. Migration 67 converts any pre-removal script nodes
+into agent nodes whose instruction runs the script. The scripts library itself
+stays: `scripts_library.scan_catalog` feeds the reuse-awareness
+surfaces — the script catalog is injected into every project run preamble
 (`wiki_memory.build_run_preamble`) and into the plan slicer's prompt
-(`workflows.architect_system`).
+(`workflows.architect_system`), and agents run scripts via the shell inside
+ordinary agent nodes.
 
 The repo-job worktree machinery (Phase-1 slices 2+4, T1) is always on: a job
 whose target names a code area gets an isolated worktree, diff review, and a

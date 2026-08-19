@@ -550,7 +550,7 @@ def build_run_preamble(
                   "save concise notes at wiki/<topic>.md for anything future sessions should remember."]
     # The script library catalog (T6): the same inline-the-catalog move the wiki
     # block makes, for the same reason — an agent only reuses (or extends) a
-    # script it can SEE. This is the reuse-awareness half of deterministic steps.
+    # script it can SEE.
     if scripts_root is not None:
         try:
             catalog = scripts_library.scan_catalog(scripts_root)

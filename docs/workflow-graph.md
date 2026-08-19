@@ -28,9 +28,6 @@ directly.
   **intake contract** for manual Run plus optional **schedule seed** settings
   (cron, IANA timezone, overlap, enabled default Off) that promote to independent
   schedule rows.
-- A **script node** is a deterministic step (T6): it runs a saved script from the
-  project's `scripts/` library as a subprocess — no LLM, no agent — under the same
-  node state machine and dispatch budget, gated by a one-time hash-bound approval.
 - Upstream results are passed as explicit typed inputs, never implicit chat history.
 - Node output is validated as `text`, JSON Schema-backed `json`, or a contained
   `artifact-ref` before downstream work can start.
@@ -115,12 +112,10 @@ use `depends_on`; normalization converts it to edges and removes it from nodes.
 
 | Field | Meaning |
 | --- | --- |
-| `type` | `agent` (default), `trigger`, or `script`. Absent means `agent`, so graphs predating node types keep working. |
+| `type` | `agent` (default) or `trigger`. Absent means `agent`, so graphs predating node types keep working. (The `script` kind was removed 2026-08-20; migration 67 converts old script nodes to agent nodes that run the script.) |
 | `trigger_kind` | Trigger nodes only. Informational authoring-view label for the entry point; intake and schedule seeds are independent fields on the same trigger and survive panel toggles. |
 | `inputs` | Shared run intake declaration: `{id, label, kind, required, default?}` fields whose values fill `{{id}}` placeholders on every manual **Run**. IDs begin with a letter and contain only letters, numbers, and underscores. |
 | `schedule` | Optional schedule seed: `{cron, timezone, overlap_policy, enabled}` (enabled defaults Off; UI timezone defaults to the browser zone, API/graph omit defaults to UTC). Promoted to the workflow's schedule row whenever the object is present, regardless of `trigger_kind`. Unattended ticks resolve durable bindings rather than replacing intake. |
-| `command` | Script nodes only (required). The library script this step runs - a path relative to the Container's physical `ops/scripts/` folder, canonicalized (`scripts/x.sh` ≡ `x.sh`) and jailed at normalization: `..`, absolute paths, and backslashes are rejected when the plan is frozen, not just at run time. |
-| `args` | Script nodes only. CLI args, a list of strings; `{{var}}` placeholders fill from the job input at execution time (the same substitution instructions get). Whole-blank entries are dropped. |
 | `expected_output` | Agent nodes only. Prose for what a good result is; reaches the runner as the prompt's EXPECTED OUTPUT. |
 | `rules` | Agent nodes only. Prose constraints on *how* to do it. Omitted from the prompt entirely when unset. |
 | `skill_ids` | Agent nodes only. Skill/tool hints listed in the prompt as suggestions — the node's agent profile still decides what is actually enabled. Deduped; absent when empty. |
@@ -187,65 +182,17 @@ they never prompt a human.
 The point of modelling the entry point as a node is that future webhook and event
 modes can become further `trigger_kind` values here, not a second execution path.
 
-### Script nodes (deterministic steps, slice 6 / T6)
+### Script nodes — removed 2026-08-20
 
-A script node runs a saved script from the Container's physical **`ops/scripts/` folder**
-- no LLM, no agent process. It is "a new kind here, not a new execution path": the
-same `node_states` row, the same `pending → ready → running → done/failed` walk, the
-same concurrency budget, the same output validation. What differs is execution: the
-dispatcher queues a **`runs.kind='wf_script_node'`** row (so the run shares the
-worker's durability, turn quota, heartbeats, and crash reaping), and the worker hands
-it to `script_runner.py` instead of a runner/ACP session.
-
-At normalization a script node keeps `command`/`args`, its output contract, and an
-optional `review_required` gate; agent-only fields (`profile_id`, `skill_ids`,
-`expected_output`, `rules`) and the T1 work binding (`target`/`touches_repo`) are
-forced off, the trigger's precedent. Scripts always execute with the **physical
-Ops Area as cwd** and take no part in repo worktrees.
-
-**I/O contract** (the simplest thing that works, no expression language):
-
-- **in**: CLI args (with `{{var}}` filled from the job input) plus one JSON object on
-  stdin — `{"job_input": {…}, "upstream": [{node_id, name, output_kind, output}, …]}`,
-  exactly the typed hand-off an agent node receives in its prompt;
-- **out**: stdout, validated against the node's `output_kind`/`output_schema` by the
-  ordinary graph advancer (a script feeding a `json` contract must print one JSON
-  value); exit code ≠ 0 fails the node with the code and a stderr tail, pausing the
-  plan in review like any node failure. Output above 1 MB fails loudly rather than
-  being truncated.
-
-**Execution boundary (honest):** the script runs as the server user with an exec
-*array* (never a shell string - args cannot inject through a shell), the physical
-Ops Area as cwd, and a minimal environment (`PATH`/`HOME`/locale only, so the
-server's own config/secrets env never reaches it). An executable file runs directly;
-otherwise the extension picks the interpreter (`.sh`/`.bash` → bash, `.py` → the
-server's Python, `.js`/`.mjs` → node). There is **no sandbox**: an approved script
-can do anything the server user can. The trust model below is the control for that,
-and it is an approval gate, not a jail — see `docs/security-boundaries.md`.
-
-**Trust = content-hash binding (the captain's T6 decision).** Every execution hashes
-the exact bytes about to run and compares them to the approved sha256 in
-`script_trust` (one row per project + script path). First run — or any run after the
-bytes changed — does **not** execute: the run fails with a structured
-`script_approval_required:` error, the node pauses the plan in review, and the
-inspector shows the one-time **Approve script & run** action
-(`POST …/nodes/{node_id}/approve-script`). Approval re-reads the file and records the
-hash of what is on disk *now* (never a hash from the request or the stored error),
-writes an audit-log entry, and reruns the node through the ordinary stale/rerun path.
-Unchanged trusted scripts then run with no per-run approval — the deterministic +
-free payoff — and an edited script's hash mismatch forces re-approval. Both moments
-are visible in the step's timeline (`script.approval.required`,
-`script.trust.approved` events).
-
-**Reuse awareness (the make-or-break):** agents write and maintain the library as
-ordinary job output. Each script starts with a header comment block —
-`# Description:` / `# Inputs:` / `# Outputs:`, one line each; no separate manifest.
-`scripts_library.scan_catalog` parses those headers into a catalog (path + one-line
-description) that is injected into **every project run preamble** alongside the wiki
-catalog, with the instruction to prefer reusing/extending an existing script over
-writing a new one. The plan slicer gets the same catalog and may emit script jobs for
-steps needing no judgment — but only referencing scripts that exist; a step whose
-script would first have to be written is an agent job.
+The `script` node kind (slice 6 / T6) no longer exists; plans have exactly two node
+kinds, `agent` and `trigger`. The scripts **library** stays: agents write and
+maintain `scripts/` as ordinary job output (header comment blocks —
+`# Description:` / `# Inputs:` / `# Outputs:`), `scripts_library.scan_catalog`
+injects the catalog into every project run preamble and the slicer prompt, and a
+plan step that should run a script is an agent node whose instruction names it.
+Migration 67 converts pre-removal script nodes to that shape; `script_runner.py`,
+the `wf_script_node` run kind, and the hash-bound `script_trust` approval flow are
+gone (`script_trust` remains as inert history).
 
 ### Output contracts
 

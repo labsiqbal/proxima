@@ -1,7 +1,7 @@
 """Owner-facing refusal wording: what was refused, why, and what to do next.
 
 Proxima fails closed in a lot of places on purpose - the realpath jail, the
-symlink policy, port ownership, Master runner conformance, script trust, push
+symlink policy, port ownership, Master runner conformance, push
 remote pinning. The audit behind prune B5 (issue #115) found that roughly a
 third of the owner's "errors everywhere with unknown causes" was not broken
 behaviour at all: it was a *correct* refusal that never said what to do about

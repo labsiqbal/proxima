@@ -8,7 +8,7 @@ import { actAttention, type AttentionItem } from '../api/master'
  */
 
 export const labelForKind = (kind: string) => ({
-  job_review: 'Review', job_diff: 'Changes', satpam_restart: 'Watchdog', script_trust: 'Script',
+  job_review: 'Review', job_diff: 'Changes', satpam_restart: 'Watchdog',
   permission_job: 'Permission', master_decision: 'Master', master_budget: 'Master budget',
   settings_confirm: 'Settings', container_ops_migration: 'Ops migration',
   task_outcome: 'Task', client_error: 'Error',

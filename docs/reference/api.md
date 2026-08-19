@@ -3,7 +3,7 @@
 > **GENERATED FILE - do not edit by hand.** Regenerate with `python3 scripts/gen_docs.py`.
 
 
-203 endpoints across 18 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
+201 endpoints across 18 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
 
 
 ## Modules
@@ -15,7 +15,7 @@
 - [`routes/containers.py`](#routes-containers-py) - 3 endpoints
 - [`routes/design.py`](#routes-design-py) - 8 endpoints
 - [`routes/files.py`](#routes-files-py) - 37 endpoints
-- [`routes/graph.py`](#routes-graph-py) - 16 endpoints
+- [`routes/graph.py`](#routes-graph-py) - 14 endpoints
 - [`routes/graphs.py`](#routes-graphs-py) - 2 endpoints
 - [`routes/icm.py`](#routes-icm-py) - 3 endpoints
 - [`routes/master.py`](#routes-master-py) - 21 endpoints
@@ -170,10 +170,8 @@
 | PATCH | `/api/graph/jobs/{job_id}/graph` | `update_graph_definition` |  |
 | POST | `/api/graph/jobs/{job_id}/nodes/{node_id}/answer` | `answer_node_decision` | Answer a decision-held node's question (slice 12, T10 #4). The node |
 | POST | `/api/graph/jobs/{job_id}/nodes/{node_id}/approve` | `approve_node` |  |
-| POST | `/api/graph/jobs/{job_id}/nodes/{node_id}/approve-script` | `approve_node_script` | The one-time, hash-bound script approval (T6 #5, captain's decision). |
 | PATCH | `/api/graph/jobs/{job_id}/nodes/{node_id}/output` | `edit_node_output` |  |
 | POST | `/api/graph/jobs/{job_id}/nodes/{node_id}/rerun` | `rerun_node` |  |
-| GET | `/api/graph/jobs/{job_id}/nodes/{node_id}/script` | `read_node_script` | What the approval card shows (audit F4): the script's CURRENT bytes |
 | POST | `/api/graph/jobs/{job_id}/save-template` | `save_graph_template` |  |
 | POST | `/api/graph/jobs/{job_id}/start` | `start_graph_job` |  |
 | GET | `/api/graph/templates` | `list_graph_templates` |  |
@@ -340,4 +338,4 @@
 
 
 ---
-_Generated 2026-08-19 03:25 UTC._
+_Generated 2026-08-19 17:24 UTC._

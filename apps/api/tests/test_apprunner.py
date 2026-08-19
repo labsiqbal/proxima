@@ -3047,59 +3047,6 @@ def test_retain_activity_lease_waits_for_tree_not_just_launcher(tmp_path):
     assert not raised or not isinstance(raised[0], ContainerBoundaryError)
 
 
-def test_worker_script_retains_activity_lease_on_containment_failure(
-    tmp_path, monkeypatch
-):
-    """Script containment failure must not drop the activity lease in finally."""
-
-    class FakeLease:
-        def __init__(self):
-            self.released = False
-            self._released = False
-            self._retained_for_writer_tree = False
-
-        def release(self):
-            self.released = True
-            self._released = True
-
-    class FakeScriptRunner:
-        def __init__(self):
-            self.lease = None
-
-        async def execute(self, run, activity_lease=None):
-            self.lease = activity_lease
-            if activity_lease is not None:
-                activity_lease._retained_for_writer_tree = True
-            raise RuntimeError("script containment shutdown failed")
-
-    class FakeWorker:
-        def __init__(self):
-            self.script_runner = FakeScriptRunner()
-            self.app = type("A", (), {"state": type("S", (), {})()})()
-
-    # Exercise the finally pattern used by worker.execute_run script path.
-    script_activity_lease = FakeLease()
-    runner = FakeScriptRunner()
-
-    async def run_case():
-        try:
-            await runner.execute({}, activity_lease=script_activity_lease)
-        except RuntimeError:
-            pass
-        finally:
-            if script_activity_lease is not None and not getattr(
-                script_activity_lease,
-                "_retained_for_writer_tree",
-                False,
-            ):
-                if not getattr(script_activity_lease, "_released", False):
-                    script_activity_lease.release()
-
-    asyncio.run(run_case())
-    assert script_activity_lease.released is False
-    assert script_activity_lease._retained_for_writer_tree is True
-
-
 def test_worker_acp_recycle_failure_retains_activity_lease():
     class FakeLease:
         def __init__(self):

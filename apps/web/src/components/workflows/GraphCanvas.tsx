@@ -1,6 +1,5 @@
 import React from 'react'
 import type { GraphJob, GraphNodeState, Profile, WorkflowGraph } from '../../types'
-import { lastOutputLine } from '../tasks/planProjection'
 import { layoutGraph } from '../../screens/graphLayout'
 import type { GraphLayout } from '../../screens/graphLayout'
 import { useSpringView } from './useSpringView'
@@ -206,7 +205,7 @@ function sameView(left: CanvasView, right: CanvasView): boolean {
     && Math.abs(left.k - right.k) < epsilon
 }
 
-export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDeselect, editable, onMoveNode, onConnect, onDisconnect, onAddNode, onAddScript, onAddTrigger, hasTrigger }: {
+export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDeselect, editable, onMoveNode, onConnect, onDisconnect, onAddNode, onAddTrigger, hasTrigger }: {
   job: GraphJob
   plan: WorkflowGraph
   profiles: Profile[]
@@ -219,7 +218,6 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
   onConnect: (from: string, to: string) => void
   onDisconnect: (from: string, to: string) => void
   onAddNode: () => void
-  onAddScript: () => void
   onAddTrigger: () => void
   hasTrigger: boolean
 }) {
@@ -609,7 +607,6 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
         whether or not a node happens to be selected. */}
     {editable && <div className="graph-canvas-tools">
       <button className="ghost-button" onClick={onAddNode}>+ Node</button>
-      <button className="ghost-button" onClick={onAddScript} title="A step that runs a saved script from scripts/ — no AI involved">+ Script</button>
       <button className="ghost-button" onClick={onAddTrigger} disabled={hasTrigger}>+ Trigger</button>
     </div>}
     <div className="graph-zoom-controls">
@@ -693,7 +690,6 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
           const state = stateFor(job, definition.id)
           const status = state?.status ?? 'pending'
           const trigger = definition.type === 'trigger'
-          const script = definition.type === 'script'
           const agent = definition.profile_id
             ? profiles.find(profile => profile.id === definition.profile_id)
             : undefined
@@ -704,14 +700,9 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
             : definition.target
               ? ` · ${definition.target === 'ops' ? 'ops' : definition.target === '.' ? 'repo' : `repo ${definition.target}`}`
               : ''
-          // A script card leads with what it runs — the command is its identity
-          // the way the instruction is an agent node's.
           const subtitle = trigger
             ? (definition.schedule ? 'manual intake · schedule seed' : 'manual intake')
-            : script
-              ? `⚡ scripts/${definition.command ?? ''}`
-              : `${definition.output_kind}${binding}${agent ? ` · ${agent.name}` : ''}`
-          const scriptResult = script ? lastOutputLine(state?.output) : null
+            : `${definition.output_kind}${binding}${agent ? ` · ${agent.name}` : ''}`
           const placed = renderPositions.get(definition.id) ?? position
           const grabbing = dragPosition?.nodeId === definition.id
           const linkHint = linkHover?.id === definition.id
@@ -719,7 +710,7 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
             : ''
           return <g
             key={definition.id}
-            className={`graph-node st-${status}${definition.id === selectedId ? ' selected' : ''}${trigger ? ' is-trigger' : ''}${script ? ' is-script' : ''}${editable ? ' draggable' : ''}${grabbing ? ' grabbing' : ''}${linkHint}`}
+            className={`graph-node st-${status}${definition.id === selectedId ? ' selected' : ''}${trigger ? ' is-trigger' : ''}${editable ? ' draggable' : ''}${grabbing ? ' grabbing' : ''}${linkHint}`}
             /* While grabbed, the .grabbing press-scale owns the CSS transform, so
                the position rides on the (separate, composable) translate property;
                otherwise the transform attribute lets programmatic moves tween. */
@@ -741,7 +732,6 @@ export function GraphCanvas({ job, plan, profiles, selectedId, onSelect, onDesel
             <text className="graph-node-kind" x="22" y="55">{subtitle}</text>
             <text className="graph-node-status" x="22" y="76">
               {statusLabel(status)}{definition.review_required ? ' · review gate' : ''}
-              {scriptResult ? ` · ${scriptResult.length > 26 ? `${scriptResult.slice(0, 25)}…` : scriptResult}` : ''}
             </text>
             {editable && !trigger && <circle
               className="graph-handle graph-handle-in"

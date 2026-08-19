@@ -637,8 +637,8 @@ browser can file news but never work. The Inbox pages by row id rather than
 `created_at`, because a projected Task outcome carries the moment the work finished and
 mixing the two orders would let the cursor skip rows.
 Acting on an item marks it read too. Items the attention route derives from other
-tables (job reviews, node-script trust, satpam restarts) are mirrored into the ledger
-under the same `job:`/`script:`/`satpam:` ids, so the Inbox is a strict superset of
+tables (job reviews, satpam restarts; historically node-script trust) are mirrored into the ledger
+under the same `job:`/`satpam:` ids (legacy `script:` rows stay addressed), so the Inbox is a strict superset of
 everything the header ever showed. Terminal Task transitions are projected as
 informational `task_outcome` notifications carrying the failure detail (rejected
 reason, failed step, failed node, or run error) in their body, watermarked at the
@@ -662,7 +662,7 @@ Task is diagnosable without opening its run. It renders in both Work and Delegat
 job reviews, complex diff reviews, pending satpam restarts, durable tool permissions,
 and Master decision/budget items. Non-decision rows deep-link to their owning
 Task/plan/Master/Settings surface. Only rows marked `inline_ok` render actions: simple
-non-repo final review, hash-visible script trust, pending satpam restart, and live
+non-repo final review, pending satpam restart, and live
 permission choices. Diff and Master budget items navigate only. Job-linked rows include the same
 canonical run projection used by Workflows and Tasks, so a review-parked failed
 graph node reads Failed everywhere. A non-approval Master decision is a dedicated
@@ -1185,52 +1185,17 @@ both as fallback defaults. The plan slicer is instructed to size every job to fi
 turn quota - continuation is the safety net, not the plan.
 **Endpoints:** `GET/PUT /api/settings/runs`.
 
-### Deterministic script steps (Phase-1 slice 6, T6 - LIVE)
+### Deterministic script steps (removed 2026-08-20)
 
-**Why:** repeated mechanical work (fetch, convert, check, publish) should not cost an
-agent turn every time. A plan step that needs no judgment can be a saved script - fast,
-free, and exactly reproducible (T6; ADR-0001's Phase-3 deterministic nodes pulled
-forward in minimal form).
-**How:** one new node kind, `script`, on the graph engine (not an n8n palette): the
-node names a script inside the Container's physical **`ops/scripts/` folder** plus CLI args,
-and executes as a **subprocess** - exec array, never a shell string - with the
-Ops Area as cwd and a minimal environment (no server env). I/O contract: args
-(`{{var}}` fills from the workflow input) + one JSON object on stdin
-(`{"job_input": …, "upstream": […]}` - the graph engine's existing typed hand-off);
-stdout is the node output - parsed for a result envelope first, then validated
-against the node's `output_kind`/`output_schema` like any agent node (stdout
-without an envelope follows the same implicit-text / `missing_envelope` rules);
-exit code decides success/failure. Script runs queue through the
-ordinary runs table (`kind='wf_script_node'`), so they share the dispatch budget, turn
-quota, heartbeats, and crash reaping - but never touch a runner/ACP, and never
-auto-continue.
-**Trust = content-hash binding (captain's decision):** a script's first run - or any
-run after its bytes changed - blocks with a one-time approval ask (the plan pauses in
-review; the node inspector shows **Approve script & run**). The approval card renders
-the script's **actual content + sha256** (fetched together from
-`GET .../nodes/{node_id}/script`), and the approve request echoes that hash back -
-the server refuses with 409 if the file changed after review, so the owner approves
-bytes, never a filename (audit F4). Approving records the sha256 in `script_trust`;
-unchanged trusted scripts then run with **no per-run approval** - that is the whole
-deterministic + free payoff. At run time the hashed bytes execute from a **private
-temp copy** taken at hash time, so a concurrent edit of the project file after the
-trust check cannot change what runs. Approvals and blocks are visible in the step's
-timeline (`script.approval.required`, `script.trust.approved`) and the audit log.
-When the external maintenance boundary is configured, the script executes inside
-the shared PID containment and retains ingress admission until its namespace has
-exited, including detached descendants.
-**Reuse awareness:** agents write and maintain the scripts as ordinary job output,
-each starting with a header comment block (`# Description:` / `# Inputs:` /
-`# Outputs:`). Proxima auto-scans `scripts/` into a catalog (name + one-line
-description) injected into every project run preamble alongside the wiki catalog,
-with the instruction to prefer reusing/extending an existing script. The plan slicer
-is given the same catalog and may emit script jobs - but only for scripts that exist.
-**UI:** script nodes render distinctly (dotted outline, `⚡ scripts/<command>` in the
-mono face, last output line on the card and Tasks list row); the canvas has a
-**+ Script** tool and the inspector edits command/args/contract/gate.
-**Endpoints:** `GET /api/graph/jobs/{id}/nodes/{node_id}/script` (content + sha256
-for the approval card), `POST /api/graph/jobs/{id}/nodes/{node_id}/approve-script`
-(body carries `expected_sha256`; 409 on mismatch).
+The `script` node kind (T6) was removed by owner decision: plans have exactly two
+node kinds, `agent` and `trigger`. The scripts **library** stays — agents write and
+maintain `scripts/` as ordinary job output, the catalog (header comment blocks:
+`# Description:` / `# Inputs:` / `# Outputs:`) is auto-scanned into every project
+run preamble, and a plan step that should run a script is an **agent node whose
+instruction names the script** (migration 67 converts any pre-removal script nodes
+to exactly that). `script_runner.py`, the hash-bound `script_trust` approval flow,
+and its endpoints (`GET .../nodes/{id}/script`, `POST .../approve-script`) are gone;
+the `script_trust` table remains as inert history.
 
 ### Satpam supervision loop (Phase-1 slice 12, T10 - LIVE)
 

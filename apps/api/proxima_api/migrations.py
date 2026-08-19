@@ -6775,6 +6775,79 @@ def _convert_linear_to_graph(conn: sqlite3.Connection) -> None:
                     )
 
 
+def _convert_script_nodes_to_agent(conn: sqlite3.Connection) -> None:
+    """Retire the script node type: stored plans keep agent + trigger nodes.
+
+    The script LIBRARY stays (agents create and run scripts inside ordinary
+    agent runs); what goes away is the deterministic plan-step node. Any node
+    with ``type='script'`` in ``workflows.graph`` or ``jobs.graph`` becomes an
+    agent node with the same id/name/output_kind/review_required whose
+    instruction asks the agent to run the saved script and report its output;
+    ``command``/``args`` are dropped and edges are untouched. Graphs without
+    script nodes are left byte-identical, and a second run finds no script
+    nodes, so the migration is idempotent. Rows whose stored JSON cannot be
+    parsed are skipped rather than aborting the upgrade.
+    """
+
+    def convert(graph_text: str | None) -> str | None:
+        """The rewritten graph JSON, or None when nothing had to change."""
+        if not graph_text:
+            return None
+        try:
+            graph = json.loads(graph_text)
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
+            return None
+        changed = False
+        for node in graph["nodes"]:
+            if not isinstance(node, dict) or node.get("type") != "script":
+                continue
+            command = str(node.get("command") or "").strip()
+            if command.startswith("scripts/"):
+                command = command[len("scripts/") :]
+            args = [
+                str(arg)
+                for arg in (node.get("args") or [])
+                if isinstance(arg, str) and arg.strip()
+            ]
+            node["type"] = "agent"
+            instruction = f"Run the saved script `scripts/{command}`"
+            if args:
+                instruction += f" with arguments: {' '.join(args)}"
+            node["instruction"] = instruction + " and report what it prints."
+            node.pop("command", None)
+            node.pop("args", None)
+            changed = True
+        if not changed:
+            return None
+        return json.dumps(graph, ensure_ascii=False)
+
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    for table in ("workflows", "jobs"):
+        if table not in tables:
+            continue
+        columns = {
+            row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if not {"id", "graph"}.issubset(columns):
+            continue
+        for row in conn.execute(
+            f"SELECT id, graph FROM {table} WHERE graph IS NOT NULL"
+        ).fetchall():
+            rewritten = convert(row["graph"])
+            if rewritten is not None:
+                conn.execute(
+                    f"UPDATE {table} SET graph = ? WHERE id = ?",
+                    (rewritten, row["id"]),
+                )
+
+
 MIGRATIONS: list[Migration] = [
     (1, "add messages.author (chat sender / agent name)", _add_messages_author),
     (2, "add profiles.runner_id", _add_profiles_runner_id),
@@ -7080,6 +7153,11 @@ MIGRATIONS: list[Migration] = [
         66,
         "convert linear workflow templates and queued linear jobs to graphs",
         _convert_linear_to_graph,
+    ),
+    (
+        67,
+        "convert script graph nodes to agent nodes (script node type retired)",
+        _convert_script_nodes_to_agent,
     ),
 ]
 
