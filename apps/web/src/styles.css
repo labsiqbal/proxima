@@ -1120,6 +1120,69 @@ button:disabled {
 	flex-wrap: wrap;
 	gap: var(--space-2);
 }
+/* ICM stage contracts (model 3): the project's optional execution stages,
+   listed on its Settings card. No stages = ad-hoc, said in one muted line. */
+.stages-panel {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-2);
+	margin: 0 var(--space-3) var(--space-3);
+}
+.stages-panel .eyebrow {
+	margin: 0;
+}
+.stages-empty {
+	margin: 0;
+	font-size: var(--text-sm);
+}
+.stages-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+.stages-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+.stages-row-label {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	font-size: var(--text-sm);
+}
+.stages-nn {
+	color: var(--ui-text-tertiary);
+	font-size: var(--text-xs);
+}
+.stages-name {
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+.stages-pill {
+	padding: 2px 7px;
+	font-size: var(--text-2xs);
+}
+.pill.stages-active {
+	border-color: color-mix(in srgb, var(--ui-accent) 45%, var(--ui-stroke-secondary));
+	color: var(--ui-accent);
+}
+.stages-new {
+	display: flex;
+	gap: var(--space-2);
+	width: 100%;
+}
+.stages-new input {
+	flex: 1;
+	min-width: 0;
+}
 /* Project Ops migration recovery is a durable Settings detail surface. */
 .ops-migration-detail {
 	display: grid;

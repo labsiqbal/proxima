@@ -1705,6 +1705,32 @@ and `GET /api/projects/{slug}/ops-migration`,
 `POST /api/projects/{slug}/ops-migration/validate`, and
 `POST /api/projects/{slug}/ops-migration/retry`.
 
+### ICM stage contracts (model 3)
+
+**Why:** A project whose flow is designed gets an execution contract the
+folder structure itself encodes - readable by the owner and injected into the
+agent, instead of hoping the prompt remembers the plan.
+**How:** Optional `stages/NN_<slug>/` folders under the Ops root (`stages` is
+a known Ops dir). The zero-padded `NN` prefix encodes execution order; each
+stage's `CONTEXT.md` declares Inputs / Process / Outputs; `output/` is the
+per-stage artifact home the owner reviews at the boundary. One stage is
+**active** per project (state in `app_settings` key
+`project:<id>:icm_active_stage`, not on disk); setting or clearing it is the
+owner's explicit gate and every transition is audit-logged (`from` → `to`).
+Scaffolding (`POST …/stages` with a name) creates the next `NN_` folder with
+a CONTEXT.md template and `output/`; duplicate or unusable names are 422, and
+setting an unknown slug is 422. Reading/editing a contract body goes through
+the ordinary Files API - no dedicated editor endpoint. When a stage is active,
+the run preamble gains a `### Stage contract (ICM)` section (absolute
+CONTEXT.md path + capped content + the discipline: work the Process, read only
+declared Inputs, write to `stages/<slug>/output/`, durable lessons to
+`wiki/playbook/`); a project without an active stage gets a **byte-identical
+prompt to before**. Stage `*.md` files (never `output/`) are on the Knowledge
+allowlist so contracts are searchable. Projects without stages run ad-hoc,
+unchanged.
+**Endpoints:** `GET /api/projects/{slug}/stages`,
+`POST /api/projects/{slug}/stages`, `PUT /api/projects/{slug}/stages/active`.
+
 ## 11. Files & uploads (APIs)
 
 **Why:** Read/write project files safely from every surface that needs them.
@@ -2176,7 +2202,10 @@ from **Settings → Knowledge**
 (Files / Graph / Search). Preview renders `[[wikilinks]]`; existing targets open
 the note, and **missing (red) links create the note on click** (title heading stub,
 open in edit beside the current note when nested) so owners are never stuck on a
-dead link.
+dead link. ICM stage contracts (§10) ride the same memory channel: the active
+stage's `CONTEXT.md` is injected into the run preamble, stage `*.md` files are
+Knowledge-allowlisted (their `output/` folders are not), and durable lessons
+that outlive a stage belong in `wiki/playbook/`.
 **Endpoints:** `/api/projects/{slug}/wiki/all`, `/api/wiki/all`, `/tree`, `/file`, `/fs/*`.
 
 ## 16. Terminal

@@ -4,6 +4,7 @@ import type { StaleGuardianRecord } from '../api/projects'
 import { ContainerSettingsModal } from '../components/projects/ContainerSettings'
 import { FolderLinker } from '../components/projects/FolderLinker'
 import { OpsMigrationDetail } from '../components/projects/OpsMigrationDetail'
+import { ProjectStages } from '../components/projects/ProjectStages'
 import { RelocateProjectModal } from '../components/projects/RelocateProject'
 import { confirmDialog, promptDialog } from '../components/ui/Dialog'
 import type { Project } from '../types'
@@ -265,6 +266,9 @@ export function ProjectsScreen({ token, projects, activeProject, opsMigrationSlu
                 Ops migration
               </button>
             </div>
+            {/* ICM stage contracts (model 3): the project's optional execution
+                stages; a project without any runs ad-hoc, exactly as before. */}
+            <ProjectStages token={token} project={project} />
           </div>
         })}</div>}
 

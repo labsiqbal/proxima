@@ -357,6 +357,19 @@ or the position is unsafe (symlink/non-directory fail-closed; a missing
 directory is only created at the default `<ops>/wiki` position).
 `GET /api/projects/{slug}/layout` exposes the resolved map plus
 `memory_writes.enabled`.
+`icm_stages.py` owns the optional **ICM stage contracts** (model 3):
+`stages/NN_<slug>/` folders under the Ops root whose `CONTEXT.md` declares
+Inputs / Process / Outputs and whose `output/` is the per-stage artifact home.
+The scan is NN-sorted and tolerant of a missing `stages/` dir (ad-hoc
+projects, unchanged behavior); scaffolding picks the next zero-padded NN and
+rejects duplicate or unusable names. The active stage is per-project DB state
+(`app_settings` key `project:<id>:icm_active_stage`, validated against the
+scan on set); `PUT /api/projects/{slug}/stages/active` is the owner's
+boundary gate and audit-logs every transition. When a stage is active,
+`run_prompting` resolves its contract (absolute path + 6000-char-capped
+content) and `wiki_memory.build_run_preamble` adds a
+`### Stage contract (ICM)` section - no active stage means the prompt is
+byte-identical to before.
 `container_registry` stores a bounded projection of identity and summary read
 from the docs the folder already has (prune C5):
 `resolve_container_identity()` probes `AGENTS.md`, `README.md`, `HANDOFF.md`
@@ -704,8 +717,9 @@ roots in the owner's fleet when they are nested beneath the selected scope. Task
 worktree paths cannot be promoted as canonical graph roots. Graphify `0.9.28` runs
 as a local Python library in a killable worker with server ceilings for time and
 output bytes. Structural Code extraction and the Ops Knowledge allowlist
-(container identity, curated wiki/decisions, reports, and durable artifact
-metadata) are local-structural; semantic model egress defaults off.
+(container identity, curated wiki/decisions, reports, durable artifact
+metadata, and ICM stage contracts - `stages/**/*.md` but never a stage's
+`output/`) are local-structural; semantic model egress defaults off.
 Knowledge discovery iterates lazily and caps both visited entries and visited
 directories, so unsupported content still consumes a bounded walk budget.
 

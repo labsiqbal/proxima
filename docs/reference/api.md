@@ -3,7 +3,7 @@
 > **GENERATED FILE - do not edit by hand.** Regenerate with `python3 scripts/gen_docs.py`.
 
 
-203 endpoints across 17 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
+206 endpoints across 18 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
 
 
 ## Modules
@@ -17,6 +17,7 @@
 - [`routes/files.py`](#routes-files-py) - 37 endpoints
 - [`routes/graph.py`](#routes-graph-py) - 16 endpoints
 - [`routes/graphs.py`](#routes-graphs-py) - 2 endpoints
+- [`routes/icm.py`](#routes-icm-py) - 3 endpoints
 - [`routes/master.py`](#routes-master-py) - 21 endpoints
 - [`routes/profiles.py`](#routes-profiles-py) - 12 endpoints
 - [`routes/projects.py`](#routes-projects-py) - 20 endpoints
@@ -188,6 +189,15 @@
 | POST | `/api/containers/{slug}/graphs/rebuild` | `rebuild_graph` | Run one bounded explicit build through the server-owned adapter. |
 
 
+## routes/icm.py
+
+| Method | Path | Handler | Description |
+| --- | --- | --- | --- |
+| GET | `/api/projects/{slug}/stages` | `project_stages` | The project's ICM stages (NN-sorted) plus the active stage slug. |
+| POST | `/api/projects/{slug}/stages` | `project_stage_scaffold` | Scaffold stages/NN_<slug>/ (CONTEXT.md template + output/) and |
+| PUT | `/api/projects/{slug}/stages/active` | `project_stage_active` | The owner's stage boundary gate: set (or clear, with null) the |
+
+
 ## routes/master.py
 
 | Method | Path | Handler | Description |
@@ -333,4 +343,4 @@
 
 
 ---
-_Generated 2026-08-18 23:55 UTC._
+_Generated 2026-08-19 00:31 UTC._

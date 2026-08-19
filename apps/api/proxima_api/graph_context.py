@@ -66,6 +66,9 @@ KNOWLEDGE_DIR_EXTENSIONS: dict[str, frozenset[str]] = {
     # Durable artifact *metadata only* - never deliverable bodies or media.
     # Explicit convention: ``*.meta.json`` or ``METADATA.md`` under artifacts/.
     "artifacts": frozenset({".json", ".md"}),
+    # ICM stage contracts (model 3): stages/*/CONTEXT.md and any stage notes.
+    # Per-stage output/ is raw data and stays out (checked below).
+    "stages": frozenset({".md"}),
 }
 KNOWLEDGE_ARTIFACT_META_JSON_SUFFIX = ".meta.json"
 KNOWLEDGE_ARTIFACT_META_NAMES = frozenset({"metadata.md"})
@@ -727,6 +730,11 @@ def _knowledge_path_allowed(rel_path: str) -> bool:
         if name in KNOWLEDGE_ARTIFACT_META_NAMES:
             return True
         return name.endswith(KNOWLEDGE_ARTIFACT_META_JSON_SUFFIX)
+    if top == "stages":
+        # Contracts are durable knowledge; per-stage output/ is raw data (the
+        # Layer 4 artifact home) and never enters Knowledge.
+        if "output" in pure.parts[1:]:
+            return False
     suffix = pure.suffix.lower()
     return suffix in KNOWLEDGE_DIR_EXTENSIONS[top]
 

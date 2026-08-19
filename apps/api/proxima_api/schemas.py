@@ -516,3 +516,11 @@ class FsRenameRequest(BaseModel):
     to_target: dict[str, Any] | None = None
 
     model_config = {"populate_by_name": True}
+
+
+class IcmStageCreateRequest(BaseModel):
+    name: str = Field(min_length=1)
+
+
+class IcmActiveStageRequest(BaseModel):
+    stage: str | None = None

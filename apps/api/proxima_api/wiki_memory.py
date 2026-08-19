@@ -452,6 +452,7 @@ def build_run_preamble(
     host_tools: list[dict[str, Any]] | None = None,
     scripts_root: Path | None = None,
     artifacts_root: Path | None = None,
+    stage_contract: dict[str, Any] | None = None,
 ) -> str | None:
     """Context block prepended to the FIRST prompt of an agent's ACP session,
     telling it it runs inside Proxima, how to ask interactive questions, and how to
@@ -461,7 +462,9 @@ def build_run_preamble(
 
     ``wiki_root`` / ``scripts_root`` / ``artifacts_root`` are the project's
     layout-map-resolved locations (prune C4) - the caller resolves them, this
-    builder never derives one location from another."""
+    builder never derives one location from another. ``stage_contract`` is the
+    active ICM stage's resolved contract (model 3; ``None`` for ad-hoc
+    projects, which keeps the prompt byte-identical to before)."""
     general_guide = _general_guide()
     tools_block = recommended_tools.tools_preamble_block(
         [t for t in (host_tools or []) if t.get("present")])
@@ -497,6 +500,25 @@ def build_run_preamble(
     moodboard_context = moodboard_reference_context(moodboard_references or [])
     if moodboard_context:
         lines += ["", moodboard_context]
+    if stage_contract:
+        # The owner's ICM stage contract (model 3): the active stage's declared
+        # Inputs / Process / Outputs. Advisory owner-authored context — it
+        # changes no permissions; outputs land in the stage's own folder.
+        stage_slug = str(stage_contract.get("slug") or "")
+        lines += [
+            "",
+            "### Stage contract (ICM)",
+            f'This project works in ICM stages; the active stage is "{stage_slug}". '
+            "Its contract — quoted below in full — lives at "
+            f"{stage_contract.get('path')}.",
+            "```",
+            str(stage_contract.get("content") or "").strip(),
+            "```",
+            "Work the stage's Process. Read only the Inputs the contract declares; "
+            f"write this stage's outputs to stages/{stage_slug}/output/. When you "
+            "learn something durable beyond this stage, save it to wiki/playbook/ "
+            "so it survives the stage boundary.",
+        ]
     root = Path(wiki_root) if wiki_root is not None else None
     if root is not None and root.is_dir():
         lines += ["", "This project keeps durable memory as markdown notes in wiki/."]

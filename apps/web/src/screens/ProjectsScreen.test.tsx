@@ -29,6 +29,13 @@ vi.mock('../components/ui/Dialog', () => ({
   confirmDialog: vi.fn().mockResolvedValue(true),
   promptDialog: vi.fn().mockResolvedValue(null),
 }))
+// Every project card now mounts its ICM stages panel; keep those loads local
+// and deterministic (an empty, ad-hoc project) for the screen-level tests.
+vi.mock('../api/stages', () => ({
+  getStages: vi.fn().mockResolvedValue({ stages: [], active: null }),
+  createStage: vi.fn(),
+  setActiveStage: vi.fn(),
+}))
 
 const alpha = {
   slug: 'alpha',

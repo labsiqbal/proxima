@@ -76,6 +76,7 @@ from .routes import (
     design as routes_design,
     files as routes_files,
     graphs as routes_graphs,
+    icm as routes_icm,
     profiles as routes_profiles,
     projects as routes_projects,
     reviews as routes_reviews,
@@ -445,6 +446,7 @@ def create_app(config: dict[str, Any] | None = None) -> FastAPI:
     routes_containers.register(app, _route_deps)
     routes_graphs.register(app, _route_deps)
     routes_projects.register(app, _route_deps)
+    routes_icm.register(app, _route_deps)
     routes_files.register(app, _route_deps)
     routes_archive.register(app, _route_deps)
     routes_design.register(app, _route_deps)

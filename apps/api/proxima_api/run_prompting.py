@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import fsapi
+from . import icm_stages
 from . import layout_map
 from . import moodboard
 from . import recommended_tools
@@ -560,6 +561,22 @@ class RunPrompting:
                     if project_layout is not None
                     else []
                 )
+                # ICM stage contract (model 3): when the owner set an active
+                # stage for this project, its CONTEXT.md rides the preamble.
+                # No active stage (ad-hoc project) -> no contract -> the
+                # prompt is byte-identical to before.
+                stage_contract = None
+                if project_slug and project_layout is not None:
+                    prow = db.execute(
+                        "SELECT id FROM projects WHERE slug = ?",
+                        (project_slug,),
+                    ).fetchone()
+                    if prow:
+                        active_stage = icm_stages.active_stage(db, int(prow["id"]))
+                        if active_stage:
+                            stage_contract = icm_stages.contract_context(
+                                project_layout.ops_root, active_stage
+                            )
                 preamble = wiki_memory.build_run_preamble(
                     project_name,
                     project_slug,
@@ -582,6 +599,7 @@ class RunPrompting:
                         if project_layout is not None
                         else None
                     ),
+                    stage_contract=stage_contract,
                 )
                 if preamble:
                     prompt_text = preamble + "\n\n---\n\n" + prompt_text

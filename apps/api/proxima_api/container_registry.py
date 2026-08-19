@@ -84,6 +84,7 @@ KNOWN_OPS_DIRS = (
     "scripts",
     "tasks",
     "uploads",
+    "stages",
 )
 KNOWN_OPS_FILES = (CONTAINER_DOC, "design.md")
 DEFAULT_STARTER_DIRS = ("wiki", "tasks", "artifacts")
