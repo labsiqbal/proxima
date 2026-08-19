@@ -342,8 +342,9 @@ export type WorkflowInput = {
 	required: boolean;
 	default?: string;
 };
-// A reusable recipe step. When creating a workflow only {name, instruction,
-// expected_output?, type?} need to be sent; the server fills in the rest.
+// A linear recipe step. New workflows are graphs — this shape remains only as
+// the step payload of LEGACY linear jobs (see JobStep) rendered from history
+// until the linear drain completes.
 export type WorkflowStep = {
 	id: string;
 	name: string;
@@ -354,19 +355,6 @@ export type WorkflowStep = {
 	skill_ids: string[] | null;
 	review_required: boolean;
 	depends_on: string[] | null;
-};
-export type Workflow = {
-	id: number;
-	project_id: number | null;
-	name: string;
-	description: string;
-	category: string;
-	status: "active" | "draft" | "archived";
-	inputs: WorkflowInput[];
-	steps: WorkflowStep[];
-	created_by: number | null;
-	created_at: string;
-	updated_at: string;
 };
 // A draft promoted from a chat — opens straight into the editor (unsaved).
 export type WorkflowDraft = {

@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from .graph import normalize_graph
+from .graph import Graph, normalize_graph
 
 
 def _as_int(value: Any) -> int:
@@ -47,6 +47,71 @@ def normalize_steps(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [normalize_step(s) for s in (raw or [])]
 
 
+def linear_steps_to_graph(
+    steps: list[dict[str, Any]],
+    inputs: list[dict[str, Any]] | None = None,
+    *,
+    target: str | None = None,
+) -> Graph:
+    """Convert a linear recipe (steps + intake inputs) into its graph equivalent.
+
+    One manual trigger carries the workflow's intake form (same trigger shape as
+    the inputs backfill in migrations.py), one ``agent`` node per step keeps the
+    step's name/instruction/expected_output/rules/skill_ids/review_required with
+    ``output_kind='text'`` (the linear step classification ``type`` has no home
+    in a graph and is dropped), and chain edges wire trigger -> step-1 -> ... ->
+    step-N. A step's dormant ``depends_on`` is honored when it names another
+    step's id, materializing as an extra edge. The result is validated through
+    ``normalize_graph``, so the returned graph is canonical.
+
+    ``target`` binds every agent node to one work area (a code area's rel_path
+    or the literal ``ops``) — the graph equivalent of the linear job's
+    job-level worktree binding, so an ad-hoc repo Task keeps running in its
+    worktree and under repo supervision.
+    """
+    normalized = normalize_steps(steps)
+    step_ids = {step["id"] for step in normalized}
+    trigger_id = "trigger"
+    suffix = 2
+    while trigger_id in step_ids:
+        trigger_id = f"trigger-{suffix}"
+        suffix += 1
+    nodes: list[dict[str, Any]] = [
+        {
+            "id": trigger_id,
+            "type": "trigger",
+            "trigger_kind": "manual",
+            "name": "When I run it",
+            "instruction": "",
+            "inputs": list(inputs or []),
+        }
+    ]
+    edges: list[dict[str, str]] = []
+    previous_id = trigger_id
+    for step in normalized:
+        node: dict[str, Any] = {
+            "id": step["id"],
+            "type": "agent",
+            "name": step["name"],
+            "instruction": step["instruction"],
+            "expected_output": step.get("expected_output") or "",
+            "rules": step.get("rules") or "",
+            "skill_ids": step.get("skill_ids") or [],
+            "review_required": bool(step.get("review_required")),
+            "output_kind": "text",
+        }
+        if target is not None:
+            node["target"] = target
+        nodes.append(node)
+        edges.append({"from": previous_id, "to": step["id"]})
+        previous_id = step["id"]
+    for step in normalized:
+        for dependency in step.get("depends_on") or []:
+            if isinstance(dependency, str) and dependency in step_ids:
+                edges.append({"from": dependency, "to": step["id"]})
+    return normalize_graph({"nodes": nodes, "edges": edges})
+
+
 _VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 
 
@@ -70,7 +135,7 @@ def build_step_prompt(step: dict[str, Any], idx: int, total: int, inputs: dict[s
     skills_block = f"\nSUGGESTED SKILLS/TOOLS for this step: {', '.join(skill_ids)}.\n" if skill_ids else ""
     return (
         "⟦MODE: AUTONOMOUS RUN⟧ Execute fully and silently. Decide on your own (note assumptions). "
-        "NEVER ask the user or emit a <question-form>; refinement happens later in the iterate sandbox.\n\n"
+        "NEVER ask the user or emit a <question-form>; refinement happens at the review gate.\n\n"
         f"You are executing workflow step {idx + 1} of {total}: {step['name']}.\n\n"
         f"INSTRUCTION:\n{instruction}\n\n"
         f"EXPECTED OUTPUT:\n{expected}\n"
@@ -167,48 +232,6 @@ def build_capability_preamble() -> str:
     return _DESIGN_CAPABILITY_PREAMBLE
 
 
-def build_iteration_preamble(name: str, steps: list[dict[str, Any]]) -> str:
-    """Seed for a workflow's iterate/test chat: the current recipe + a sandbox brief.
-    The capability preamble is appended separately so dry-tests produce real output."""
-    lines = []
-    for i, s in enumerate(steps):
-        bits = [f"{i + 1}. {s.get('name') or 'Step'}: {s.get('instruction') or ''}".strip()]
-        if s.get("expected_output"):
-            bits.append(f"   → expected: {s['expected_output']}")
-        if s.get("rules"):
-            bits.append(f"   → rules: {s['rules']}")
-        lines.append("\n".join(bits))
-    recipe = "\n".join(lines) if lines else "(no steps yet)"
-    return (
-        "⟦MODE: INTERACTIVE SANDBOX⟧ You MAY ask the user clarifying questions and suggest "
-        "improvements. This is a dry-test for refining the recipe, NOT an official run.\n\n"
-        f"# Workflow iteration sandbox — \"{name}\"\n\n"
-        "You are helping the user TEST and REFINE a reusable workflow (a recipe of steps) before "
-        "they finalize it.\n\n"
-        f"CURRENT RECIPE:\n{recipe}\n\n"
-        "How to help:\n"
-        "- When the user asks, EXECUTE a step (or the whole recipe) and show the REAL output (you can "
-        + "produce designs/files"
-        + " — see capabilities below), so they can judge it.\n"
-        "- Suggest concrete improvements to a step's instruction / expected output / rules.\n"
-        "- Keep your replies focused on building the recipe. When the user is happy, they'll click "
-        "\"Save to workflow\" to fold this conversation back into the recipe.\n"
-    )
-
-
-def build_recipe_context(name: str, steps: list[dict[str, Any]]) -> str:
-    """A compact 'current recipe' block re-injected on each iterate turn so the agent
-    always reflects the latest steps (incl. edits made directly in the stage editor)."""
-    lines = []
-    for i, s in enumerate(steps):
-        line = f"{i + 1}. {s.get('name') or 'Step'}: {s.get('instruction') or ''}".strip()
-        if s.get("rules"):
-            line += f" [rules: {s['rules']}]"
-        lines.append(line)
-    body = "\n".join(lines) if lines else "(no steps yet)"
-    return f"‹CURRENT RECIPE for \"{name}\" (live — may have been edited since we last spoke):\n{body}›"
-
-
 def step_state_from(step: dict[str, Any], inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Snapshot a recipe step into a job's per-step execution record."""
     state = {
@@ -228,17 +251,6 @@ def step_state_from(step: dict[str, Any], inputs: dict[str, Any] | None = None) 
 
 
 # --- chat → workflow promotion ---
-
-ARCHITECT_SYSTEM = (
-    "You convert a conversation into a reusable WORKFLOW (a repeatable recipe). "
-    "Extract the repeatable PROCESS discussed, not just the last message. "
-    "Respond with ONLY a JSON object, no prose, of the form: "
-    '{"name": str, "description": str, "category": str, '
-    '"steps": [{"name": str, "instruction": str, "expected_output": str, "type": str}]}. '
-    "Each step is one agent action with a clear instruction and the output it should produce. "
-    "Order the steps so each builds on the previous. Keep step instructions self-contained. "
-    "category is one of: content, seo, build, audit, research, other."
-)
 
 GRAPH_ARCHITECT_SYSTEM = (
     "You are a work planner. Slice the conversation's goal into a runnable plan: "
@@ -331,12 +343,10 @@ def _scripts_block(scripts: list[dict[str, str]]) -> str:
 
 def architect_system(
     *,
-    graph: bool = False,
     code_areas: list[str] | None = None,
     scripts: list[dict[str, str]] | None = None,
 ) -> str:
-    if not graph:
-        return ARCHITECT_SYSTEM
+    # The graph slicer is the only slicer: promote always plans a graph.
     return (
         GRAPH_ARCHITECT_SYSTEM
         + _code_areas_block(code_areas or [])
@@ -463,7 +473,9 @@ def next_cron_after(cron: str, now: "datetime") -> "datetime | None":
 def parse_blueprint(text: str) -> dict[str, Any]:
     """Parse the architect agent's JSON reply into a normalized (unsaved) workflow
     draft. Tolerant of surrounding prose/code fences by slicing to the outermost
-    JSON object."""
+    JSON object. Only graph drafts are accepted: a reply without a graph (the
+    retired linear steps shape) raises, and the caller surfaces it as an error
+    draft event."""
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1 or end < start:
         raise ValueError("no JSON object found in architect reply")
@@ -476,14 +488,13 @@ def parse_blueprint(text: str) -> dict[str, Any]:
     graph_data = data.get("graph")
     if graph_data is None and data.get("nodes") is not None:
         graph_data = {"nodes": data.get("nodes"), "edges": data.get("edges") or []}
-    if graph_data is not None:
-        draft["graph"] = normalize_graph(graph_data)
-        draft["steps"] = []
-        # The plan spec rides alongside the graph: the draft editor shows it,
-        # the create-job call stores it, and node prompts quote it back.
-        spec_markdown = data.get("spec_markdown")
-        if isinstance(spec_markdown, str) and spec_markdown.strip():
-            draft["spec_markdown"] = spec_markdown
-    else:
-        draft["steps"] = normalize_steps(data.get("steps") or [])
+    if graph_data is None:
+        raise ValueError("architect reply has no graph (linear steps drafts are retired)")
+    draft["graph"] = normalize_graph(graph_data)
+    draft["steps"] = []
+    # The plan spec rides alongside the graph: the draft editor shows it,
+    # the create-job call stores it, and node prompts quote it back.
+    spec_markdown = data.get("spec_markdown")
+    if isinstance(spec_markdown, str) and spec_markdown.strip():
+        draft["spec_markdown"] = spec_markdown
     return draft

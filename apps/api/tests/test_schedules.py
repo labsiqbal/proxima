@@ -33,6 +33,19 @@ def _wf(c):
     return c.post("/api/workflows", json={"name": "W", "steps": [{"name": "A", "instruction": "a"}]}).json()["id"]
 
 
+def _linear_wf(app, name="Legacy W"):
+    """A legacy LINEAR template (graph IS NULL, no steps) — the row shape that
+    predates migration 66, which the scheduler must skip loudly, never spawn."""
+    db = app.state.worker_db
+    owner = db.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()["id"]
+    cur = db.execute(
+        "INSERT INTO workflows(name, description, category, status, steps, inputs, created_by) "
+        "VALUES (?, '', 'other', 'active', '[]', '[]', ?)",
+        (name, owner),
+    )
+    return int(cur.lastrowid)
+
+
 def _wf_with_required_input(c):
     return c.post(
         "/api/workflows",
@@ -171,14 +184,7 @@ def test_schedule_and_spawn_are_locked_to_the_workflow_project(tmp_path):
             "SELECT id, slug FROM projects WHERE slug IN ('owner', 'other')"
         )
     }
-    wid = c.post(
-        "/api/workflows",
-        json={
-            "name": "Owned workflow",
-            "project_id": project_ids["owner"],
-            "steps": [{"name": "A", "instruction": "a"}],
-        },
-    ).json()["id"]
+    wid = _graph_workflow(app, name="Owned workflow", project_id=project_ids["owner"])
 
     refused = c.post(
         "/api/schedules",
@@ -226,7 +232,7 @@ def test_legacy_bad_cron_row_does_not_break_tick_or_dashboard(tmp_path):
     # must NOT abort the scheduler pass for sibling schedules, nor 500 the dashboard.
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     good = c.post("/api/schedules", json={"workflow_id": wid, "cron": "* * * * *"}).json()
     bad = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *"}).json()
     with app.state.db_lock:
@@ -276,7 +282,7 @@ def test_dashboard_active_runs_ignores_stale_runs(tmp_path):
 def test_scheduler_spawns_then_guards_and_skips_overlap(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "* * * * *"}).json()
     now = datetime(2026, 6, 22, 9, 30)
 
@@ -292,22 +298,29 @@ def test_scheduler_spawns_then_guards_and_skips_overlap(tmp_path):
     assert main._scheduler_tick(app, now=datetime(2026, 6, 22, 9, 31)) == []
 
 
-def test_scheduler_substitutes_inputs_in_step_snapshot(tmp_path):
+def test_scheduler_substitutes_inputs_in_node_prompt(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = c.post("/api/workflows", json={"name": "W", "steps": [{"name": "A", "instruction": "write {{topic}}", "expected_output": "doc about {{topic}}"}]}).json()["id"]
+    wid = _graph_workflow(app, instruction="write {{topic}}")
     c.post("/api/schedules", json={"workflow_id": wid, "cron": "* * * * *", "input": {"topic": "weekly memo"}})
 
     spawned = main._scheduler_tick(app, now=datetime(2026, 6, 22, 9, 30))
-    step = c.get(f"/api/jobs/{spawned[0]}").json()["steps_state"][0]
-    assert step["instruction"] == "write weekly memo"
-    assert step["expected_output"] == "doc about weekly memo"
+    run = app.state.db.execute(
+        "SELECT r.prompt FROM runs r JOIN node_states n ON n.run_id = r.id WHERE n.job_id = ?",
+        (spawned[0],),
+    ).fetchone()
+    assert run is not None, "the graph job spawned but no node was dispatched"
+    assert "write weekly memo" in run["prompt"]
 
 
 def test_cron_tick_resolves_the_same_durable_bindings_as_run_now(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf_with_required_input(c)
+    wid = _graph_workflow(
+        app,
+        instruction="write {{topic}}",
+        inputs=[{"id": "topic", "label": "Topic", "kind": "text", "required": True}],
+    )
     schedule = c.post(
         "/api/schedules",
         json={
@@ -325,15 +338,24 @@ def test_cron_tick_resolves_the_same_durable_bindings_as_run_now(tmp_path):
     )
     tick = c.get(f"/api/jobs/{tick_ids[0]}").json()
 
-    assert run_now["input"] == tick["input"] == {"topic": "bound once"}
-    assert run_now["steps_state"][0]["instruction"] == "write bound once"
-    assert tick["steps_state"][0]["instruction"] == "write bound once"
+    assert run_now["input"] == tick["input"]
+    assert run_now["input"]["topic"] == "bound once"
+    prompts = [
+        row["prompt"]
+        for row in app.state.db.execute(
+            "SELECT r.prompt FROM runs r JOIN node_states n ON n.run_id = r.id "
+            "WHERE n.job_id IN (?, ?)",
+            (run_now["id"], tick["id"]),
+        ).fetchall()
+    ]
+    assert len(prompts) == 2
+    assert all("write bound once" in prompt for prompt in prompts)
 
 
 def test_timezone_controls_which_local_cron_minute_fires(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     schedule = c.post(
         "/api/schedules",
         json={
@@ -376,9 +398,12 @@ def test_legacy_enabled_schedule_with_missing_source_never_spawns(tmp_path):
 
 
 def test_scheduler_skips_empty_workflow_without_stuck_job(tmp_path):
+    # An empty recipe can no longer be created through the API (422 at the
+    # factory), so the unrunnable-template guard is exercised with a planted
+    # legacy linear row: skipped, minute claimed, no stuck job left behind.
     app = _app(tmp_path)
     c = _client(app)
-    wid = c.post("/api/workflows", json={"name": "Empty", "steps": []}).json()["id"]
+    wid = _linear_wf(app, name="Empty")
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "* * * * *"}).json()
 
     assert main._scheduler_tick(app, now=datetime(2026, 6, 22, 9, 30)) == []
@@ -404,14 +429,18 @@ def test_run_now_fires_the_schedule_through_the_scheduler_path(tmp_path):
     # the tick uses: same workflow, same project, same substituted input.
     app = _app(tmp_path)
     c = _client(app)
-    wid = c.post("/api/workflows", json={"name": "W", "steps": [{"name": "A", "instruction": "write {{topic}}"}]}).json()["id"]
+    wid = _graph_workflow(app, instruction="write {{topic}}")
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *", "input": {"topic": "weekly memo"}}).json()
 
     job = c.post(f"/api/schedules/{sch['id']}/run").json()
     assert job["schedule_id"] == sch["id"]
     assert job["workflow_id"] == wid
     assert job["status"] == "running"
-    assert job["steps_state"][0]["instruction"] == "write weekly memo"
+    run = app.state.db.execute(
+        "SELECT r.prompt FROM runs r JOIN node_states n ON n.run_id = r.id WHERE n.job_id = ?",
+        (job["id"],),
+    ).fetchone()
+    assert run is not None and "write weekly memo" in run["prompt"]
 
 
 def test_run_now_does_not_swallow_the_real_tick_for_that_minute(tmp_path):
@@ -419,7 +448,7 @@ def test_run_now_does_not_swallow_the_real_tick_for_that_minute(tmp_path):
     # and leave the owner thinking the schedule fired on its own.
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *", "overlap_policy": "allow"}).json()
 
     manual = c.post(f"/api/schedules/{sch['id']}/run").json()
@@ -437,7 +466,7 @@ def test_run_now_works_on_a_disabled_schedule(tmp_path):
     # own is exactly when it is still switched off.
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *", "enabled": False}).json()
 
     assert c.post(f"/api/schedules/{sch['id']}/run").json()["schedule_id"] == sch["id"]
@@ -447,7 +476,7 @@ def test_run_now_works_on_a_disabled_schedule(tmp_path):
 def test_run_now_reports_an_overlap_skip_instead_of_doing_nothing(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *", "overlap_policy": "skip"}).json()
 
     assert c.post(f"/api/schedules/{sch['id']}/run").status_code == 200
@@ -459,7 +488,7 @@ def test_run_now_reports_an_overlap_skip_instead_of_doing_nothing(tmp_path):
 def test_run_now_allows_a_second_run_when_overlap_is_allow(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = _wf(c)
+    wid = _graph_workflow(app)
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *", "overlap_policy": "allow"}).json()
 
     first = c.post(f"/api/schedules/{sch['id']}/run").json()
@@ -470,7 +499,7 @@ def test_run_now_allows_a_second_run_when_overlap_is_allow(tmp_path):
 def test_run_now_on_an_unrunnable_workflow_409s(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    wid = c.post("/api/workflows", json={"name": "Empty", "steps": []}).json()["id"]
+    wid = _linear_wf(app, name="Empty")
     sch = c.post("/api/schedules", json={"workflow_id": wid, "cron": "0 9 * * *"}).json()
 
     assert c.post(f"/api/schedules/{sch['id']}/run").status_code == 409
@@ -493,7 +522,13 @@ def _graph_app(tmp_path):
     )
 
 
-def _graph_workflow(app, name: str = "Graph W") -> int:
+def _graph_workflow(
+    app,
+    name: str = "Graph W",
+    instruction: str = "Do {{brief}}",
+    project_id: int | None = None,
+    inputs: list[dict] | None = None,
+) -> int:
     """A saved graph template: a workflows row whose steps are '[]' and graph is a DAG."""
     import json as _json
 
@@ -501,13 +536,26 @@ def _graph_workflow(app, name: str = "Graph W") -> int:
 
     db = app.state.worker_db
     owner = db.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()["id"]
-    graph = normalize_graph({
-        "nodes": [{"id": "only", "name": "Only", "instruction": "Do {{brief}}"}],
-    })
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    if inputs is not None:
+        nodes.append(
+            {
+                "id": "trigger",
+                "type": "trigger",
+                "trigger_kind": "manual",
+                "name": "When I run it",
+                "instruction": "",
+                "inputs": inputs,
+            }
+        )
+        edges.append({"from": "trigger", "to": "only"})
+    nodes.append({"id": "only", "name": "Only", "instruction": instruction})
+    graph = normalize_graph({"nodes": nodes, "edges": edges})
     cur = db.execute(
-        "INSERT INTO workflows(name, description, category, status, steps, graph, inputs, created_by) "
-        "VALUES (?, '', 'other', 'active', '[]', ?, '[]', ?)",
-        (name, _json.dumps(graph), owner),
+        "INSERT INTO workflows(name, description, category, status, steps, graph, inputs, project_id, created_by) "
+        "VALUES (?, '', 'other', 'active', '[]', ?, '[]', ?, ?)",
+        (name, _json.dumps(graph), project_id, owner),
     )
     return int(cur.lastrowid)
 
@@ -546,16 +594,27 @@ def test_scheduling_a_graph_workflow_spawns_a_graph_job(tmp_path):
     ).fetchone()
     assert run is not None, "the graph job spawned but no node was dispatched"
     assert "Do the launch" in run["prompt"]
-def test_scheduling_a_linear_workflow_is_unchanged(tmp_path):
+def test_scheduling_a_linear_template_is_skipped_loudly(tmp_path, caplog):
+    """The linear spawn branch is gone: a template with no graph (one that somehow
+    survived migration 66) is never spawned — the minute is still claimed and a
+    warning names the schedule."""
+    import logging
+
     app = _graph_app(tmp_path)
-    c = _client(app)
-    sched = _schedule_for(app, _wf(c))
+    _client(app)
+    sched = _schedule_for(app, _linear_wf(app))
 
-    job_id = _spawn_scheduled_job(app, sched, "2026-07-17T10:00")
+    with caplog.at_level(logging.WARNING, logger="proxima.scheduler"):
+        job_id = _spawn_scheduled_job(app, sched, "2026-07-17T10:00")
 
-    job = dict(app.state.worker_db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
-    assert job["engine"] == "linear"
-    assert job["steps_state"] != "[]"
+    assert job_id is None
+    assert app.state.worker_db.execute("SELECT COUNT(*) AS c FROM jobs").fetchone()["c"] == 0
+    assert "linear" in caplog.text
+    assert f"schedule {sched['id']}" in caplog.text
+    claimed = app.state.worker_db.execute(
+        "SELECT last_run_minute FROM schedules WHERE id = ?", (sched["id"],)
+    ).fetchone()["last_run_minute"]
+    assert claimed == "2026-07-17T10:00"
 
 
 def test_a_paused_workflow_does_not_fire_its_schedule(tmp_path):

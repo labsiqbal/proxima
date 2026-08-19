@@ -13,7 +13,6 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from .auth import iso_now
 from . import schedule_policy, worktrees, workflows as wf
 from .graph import normalize_graph
 
@@ -70,47 +69,19 @@ def _spawn_scheduled_job(app: FastAPI, sched: dict[str, Any], minute_key: str | 
             _claim_minute()
             return None
 
-        # A graph template's `steps` is '[]', so the linear path below would build an
-        # empty steps_state and give up — scheduling a graph used to do nothing at all,
-        # silently. Spawn the engine the workflow actually declares.
+        # The linear engine is retired as a factory: migration 66 converted every
+        # linear template to a graph, so spawn by graph presence only. A linear
+        # template that somehow survived is skipped loudly — never spawned.
         graph_job_id: int | None = None
         if wfrow['graph']:
             graph_job_id = _insert_scheduled_graph_job(app, sched, dict(wfrow), dict(prof), uid, inp)
-            _claim_minute()
         else:
-            steps_state = [wf.step_state_from(s, inp) for s in json.loads(wfrow['steps'] or '[]')]
-            if not steps_state:
-                _claim_minute()
-                return None
-            project_id = wfrow["project_id"]
-            title = wfrow["name"]
-            scur = db.execute(
-                "INSERT INTO sessions(title, project_id, owner_user_id, profile_id, runner_id, visibility) VALUES (?, ?, ?, ?, ?, ?)",
-                (title[:80], project_id, uid, prof["id"], prof["runner_id"], "project" if project_id else "private"),
+            logging.getLogger("proxima.scheduler").warning(
+                "schedule %s skipped: workflow %s is a legacy linear template with no graph; linear jobs are never spawned",
+                sched["id"],
+                wfrow["id"],
             )
-            session_id = int(scur.lastrowid)
-            status = "queued"
-            run_id = None
-            if steps_state:
-                prompt = wf.build_step_prompt(steps_state[0], 0, len(steps_state), inp)
-                rcur = db.execute(
-                    "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home) "
-                    "VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
-                    (session_id, project_id, uid, prof["id"], prof["runner_id"], prompt, prof["default_model"], prof["hermes_home"]),
-                )
-                run_id = int(rcur.lastrowid)
-                steps_state[0]["status"] = "running"
-                steps_state[0]["run_id"] = run_id
-                steps_state[0]["started_at"] = iso_now()
-                status = "running"
-            jcur = db.execute(
-                "INSERT INTO jobs(project_id, workflow_id, session_id, title, status, current_step_idx, input, steps_state, schedule_id, created_by, started_at) "
-                "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
-                (project_id, wfrow["id"], session_id, title, status, json.dumps(inp), json.dumps(steps_state), sched["id"], uid),
-            )
-            job_id = int(jcur.lastrowid)
-            db.execute("UPDATE sessions SET job_id = ? WHERE id = ?", (job_id, session_id))
-            _claim_minute()
+        _claim_minute()
 
     if graph_job_id is not None:
         # Outside the lock: dispatch_ready takes it itself and opens its own transaction.
@@ -122,11 +93,7 @@ def _spawn_scheduled_job(app: FastAPI, sched: dict[str, Any], minute_key: str | 
         if status and status["status"] == "running":
             app.state.worker.graph_executor.dispatch_ready(graph_job_id)
         return graph_job_id
-    if wfrow["graph"]:
-        return None          # a graph the executor refused to spawn; it logged why
-    if run_id is not None:
-        app.state.worker.add_event(run_id, session_id, project_id, "run.queued", {"runner": prof["runner_id"], "job": job_id, "scheduled": True, "manual": minute_key is None})
-    return job_id
+    return None
 
 
 def _insert_scheduled_graph_job(

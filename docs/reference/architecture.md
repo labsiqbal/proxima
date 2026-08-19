@@ -128,8 +128,10 @@ editable video project with a timeline - is not a product surface; video
 **generation** is (`/video`, #148), and existing media files—including video
 files—remain readable as ordinary artifacts.
 
-The graph workflow engine (ADR-0001) is the shipped authoring path; legacy
-linear jobs remain readable. The pure
+The graph workflow engine (ADR-0001) is the only execution path for new work;
+the linear engine is in drain — legacy linear jobs remain readable and in-flight
+ones finish on the shim, but every factory produces graph jobs (2026-08-19
+convergence, migration 66). The pure
 `graph.py` boundary already normalizes planner/UI input to canonical edges, rejects
 cycles and invalid references, computes deterministic topological/ready sets, validates
 node `type`/`trigger_kind`/`profile_id`/`x`/`y` and the entry-point rules (at most one
@@ -320,7 +322,8 @@ snapshot + state); a `schedule` fires jobs on cron. Ad-hoc tasks are 1-step
 jobs (the old kanban `tasks` table was dropped by migration 17). `agent_sessions`
 maps a chat to its per-home ACP session.
 A `job` carries an `engine` discriminator: `linear` (the classic `current_step_idx`
-and `steps_state` cursor) or `graph` (ADR-0001) — graph jobs keep durable per-node state
+and `steps_state` cursor — drain-only since 2026-08-19; no new linear jobs are
+created) or `graph` (ADR-0001) — graph jobs keep durable per-node state
 in `node_states` instead.
 A project row is the compatibility persistence record for a **Container**.
 `project_areas` records zero or more repo Areas (auto-detected from `.git` with manual
@@ -1377,7 +1380,8 @@ Drag-to-connect is pointer-only, so the inspector's dependency checkboxes remain
 keyboard path to the same edges. The screen allows node/dependency/layout edits only
 while queued, and exposes the correction and approval protocol once execution begins.
 Saved graph templates are listed and reused only through the gated graph surface;
-classic workflow lists and execution remain strictly linear.
+the classic workflow list serves linear history only (all new templates and
+executions are graph).
 The graph template library loads active and archived rows with
 `GET /api/graph/templates?include_archived=true`, then projects them into separate
 views. Archive and restore use the existing status mutation, so the row keeps the same

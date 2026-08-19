@@ -831,12 +831,12 @@ def test_master_capacity_counts_each_queued_worker_run(tmp_path: Path):
             ],
         },
     )["result"]["jobs"][0]
-    session_id = app.state.db.execute(
-        "SELECT session_id FROM jobs WHERE id = ?", (job["id"],)
-    ).fetchone()["session_id"]
     first_run = app.state.db.execute(
-        "SELECT * FROM runs WHERE session_id = ?", (session_id,)
+        "SELECT r.* FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ?",
+        (job["id"],),
     ).fetchone()
+    session_id = first_run["session_id"]
     for _ in range(2):
         app.state.db.execute(
             "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt) "

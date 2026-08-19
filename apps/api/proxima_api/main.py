@@ -143,6 +143,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.master_projection.safe_reconcile()
     except Exception as _exc:
         logging.getLogger("proxima.worker").exception("orphaned run cleanup failed")
+    # Linear drain watch (ADR-0001): the linear engine survives only as an
+    # execution shim for jobs still in flight. Warn while any remain so the
+    # shim's removal is gated on this count reaching zero.
+    try:
+        linear_in_flight = app.state.db.execute(
+            "SELECT COUNT(*) AS c FROM jobs WHERE engine = 'linear' "
+            "AND status IN ('running', 'review')"
+        ).fetchone()["c"]
+        if linear_in_flight:
+            logger.warning(
+                "%d linear job(s) still in flight — the linear drain shim "
+                "stays until this reaches zero",
+                linear_in_flight,
+            )
+    except Exception as _exc:
+        logger.exception("linear drain check failed (non-fatal)")
     if cfg.get("start_worker", True):
         worker.start()
     scheduler_task: asyncio.Task | None = None

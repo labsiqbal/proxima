@@ -104,8 +104,6 @@ function localCommandReply(
 	}
 }
 
-const DEFAULT_RUN_RECIPE_PROMPT = "Run this entire workflow from step 1 through the final step now as a dry-test. Execute each step in order and produce the real output. If a step asks for a design or file, create it instead of only describing it. Finish with a concise summary of each step result.";
-
 export function ChatScreen(props: {
 	token: string;
 	/** False while the keep-alive Chat pane is hidden behind another Work surface. */
@@ -124,10 +122,6 @@ export function ChatScreen(props: {
 	onNewSession: () => Promise<void>;
 	onGraphDraft?: (draft: GraphWorkflowDraft) => void;
 	onOpenOutput?: (link: OutputLink, origin: ChatSession | null) => void;
-	runRecipeNonce?: number;
-	runRecipePrompt?: string;
-	runRecipeLabel?: string;
-	runRecipeInstantResult?: string;
 }) {
 	const [messages, setMessages] = React.useState<ChatMessage[]>([]);
 	const [skillSlashNames, setSkillSlashNames] = React.useState<string[]>([]);
@@ -222,7 +216,6 @@ export function ChatScreen(props: {
 		}
 	}, [events, savingWiki]);
 
-	// For a workflow iterate/test chat: fold this conversation back into the recipe.
 	async function startWikiDraft() {
 		if (!activeSession) return;
 		const seq = ++auxActionSeq.current;
@@ -499,73 +492,6 @@ export function ChatScreen(props: {
 		}
 	}
 
-	async function runFromStage(
-		prompt: string,
-		label: string,
-		instantResult?: string,
-	) {
-		const seq = ++actionSeq.current;
-		setError("");
-		try {
-			const session = await ensureSession(label);
-			if (
-				!mountedRef.current ||
-				seq !== actionSeq.current ||
-				activeSessionIdRef.current !== session.id
-			)
-				return;
-			setMessages((current) => [...current, { role: "user", content: label }]);
-			const run = await createRun(props.token, session.id, {
-				message: prompt,
-				display_message: label,
-				instant_result: instantResult,
-				profile_id: props.activeProfile?.id || null,
-				model: props.activeProfile?.default_model || null,
-			});
-			if (
-				!mountedRef.current ||
-				seq !== actionSeq.current ||
-				activeSessionIdRef.current !== session.id
-			)
-				return;
-			setBusyRun(run.run_id);
-			const eventBody = await listEvents(props.token, session.id);
-			if (
-				mountedRef.current &&
-				seq === actionSeq.current &&
-				activeSessionIdRef.current === session.id
-			)
-				setEvents(eventBody.events);
-			if (mountedRef.current && seq === actionSeq.current)
-				props.onSession(session);
-			window.dispatchEvent(new CustomEvent("proxima:files-changed"));
-		} catch (err) {
-			if (mountedRef.current && seq === actionSeq.current)
-				setError(String(err));
-		}
-	}
-
-	// "Run recipe" from the iterate stage: send a dry-run instruction so the agent
-	// executes the CURRENT recipe end-to-end (the result then reflects the recipe).
-	// Baseline to the CURRENT nonce so re-mounting (switching chats and back) doesn't
-	// re-fire a stale dry-run — only a fresh bump after mount triggers it.
-	const lastRunNonce = React.useRef(props.runRecipeNonce || 0);
-	React.useEffect(() => {
-		const n = props.runRecipeNonce || 0;
-		if (n > 0 && n !== lastRunNonce.current) {
-			lastRunNonce.current = n;
-			void runFromStage(
-					props.runRecipePrompt || DEFAULT_RUN_RECIPE_PROMPT,
-				props.runRecipeLabel || "Run workflow",
-				props.runRecipeInstantResult,
-			);
-		}
-	}, [
-		props.runRecipeNonce,
-		props.runRecipePrompt,
-		props.runRecipeLabel,
-		props.runRecipeInstantResult,
-	]);
 	const openOutput = React.useCallback(
 		(link: OutputLink) => {
 			props.onOpenOutput?.(link, activeSession);
@@ -672,17 +598,13 @@ export function ChatScreen(props: {
 					</button>
 				</>
 			)}
-			{/* Recipe-iteration sessions never reach this surface: the API keeps them
-			    out of the session list and the recipe editor owns its own test bench.
-			    So there is no "Save to recipe" arm here — only the promote path out of
-			    an ordinary chat: talk until the scope is clear, then slice it into a
-			    plan (the key moment of the flow). */}
+			{/* The promote path out of an ordinary chat: talk until the scope is
+			    clear, then slice it into a plan (the key moment of the flow). */}
 			{activeSession && props.onGraphDraft && (
 				<ConvertToWorkflowButton
 					token={props.token}
 					sessionId={activeSession.id}
 					profileId={props.activeProfile?.id ?? null}
-					engine="graph"
 					label="Slice into plan"
 					busyLabel="Slicing into plan…"
 					onDraft={draft => {

@@ -109,10 +109,34 @@ def _events(app, session_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def _start_adhoc_job(c, brief: str = "long refactor") -> tuple[int, int]:
+def _start_adhoc_job(app, c, brief: str = "long refactor") -> tuple[int, int]:
+    """Plant an in-flight LINEAR ad-hoc job — the shape the pre-conversion
+    factory left behind (drain shim): no graph, no node_states, a 1-step
+    steps_state whose queued run lives on the job's own session."""
     job = c.post("/api/jobs", json={"input": {"brief": brief}}).json()
-    assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    return job["id"], job["session_id"]
+    db = app.state.db
+    jid, sid = job["id"], job["session_id"]
+    profile = db.execute(
+        "SELECT * FROM profiles WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1",
+        (job["created_by"],),
+    ).fetchone()
+    db.execute("DELETE FROM node_states WHERE job_id = ?", (jid,))
+    run_id = db.execute(
+        "INSERT INTO runs(session_id, user_id, profile_id, runner_id, status, prompt) "
+        "VALUES (?, ?, ?, ?, 'queued', ?)",
+        (sid, job["created_by"], profile["id"], profile["runner_id"], brief),
+    ).lastrowid
+    steps_state = json.dumps([{
+        "id": "s1", "name": "Task", "instruction": brief,
+        "status": "running", "run_id": run_id, "output_summary": None,
+        "started_at": None, "finished_at": None, "error": None,
+    }])
+    db.execute(
+        "UPDATE jobs SET engine='linear', graph=NULL, status='running', "
+        "started_at=CURRENT_TIMESTAMP, current_step_idx=0, steps_state=? WHERE id=?",
+        (steps_state, jid),
+    )
+    return jid, sid
 
 
 # ── linear jobs ──────────────────────────────────────────────────────────────
@@ -120,7 +144,7 @@ def _start_adhoc_job(c, brief: str = "long refactor") -> tuple[int, int]:
 def test_timed_out_linear_job_run_enqueues_continuation_in_same_session(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
-    jid, sid = _start_adhoc_job(c)
+    jid, sid = _start_adhoc_job(app, c)
 
     original = _execute_next(app)
 
@@ -161,7 +185,7 @@ def test_continuation_chain_counts_up_and_reuses_the_same_worktree(tmp_path):
     # because cwd binds to the job's active worktree row, not to the run.
     app = _app(tmp_path)
     c = _client(app)
-    jid, sid = _start_adhoc_job(c)
+    jid, sid = _start_adhoc_job(app, c)
     worktree = tmp_path / "wt" / f"job-{jid}"
     worktree.mkdir(parents=True)
     app.state.db.execute(
@@ -186,7 +210,7 @@ def test_continuation_chain_counts_up_and_reuses_the_same_worktree(tmp_path):
 def test_continuation_cap_fails_linear_job_loudly(tmp_path):
     app = _app(tmp_path, run_continuation_limit=2)
     c = _client(app)
-    jid, sid = _start_adhoc_job(c)
+    jid, sid = _start_adhoc_job(app, c)
     # The queued run is already the chain's last allowed continuation.
     app.state.db.execute(
         "UPDATE runs SET continuation_count = 2 WHERE session_id = ?", (sid,)

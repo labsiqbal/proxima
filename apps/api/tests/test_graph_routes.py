@@ -338,13 +338,17 @@ def test_gate_approval_then_final_job_approval(tmp_path):
 def test_save_reviewed_graph_as_reusable_template(tmp_path):
     app = _app(tmp_path)
     client = _client(app)
-    linear = client.post(
-        "/api/workflows",
-        json={"name": "Linear only", "steps": [{"name": "One", "instruction": "Do it"}]},
-    ).json()
+    # A legacy linear template (graph IS NULL) can never back a graph job.
+    # POST /api/workflows no longer creates these — it converts steps to a
+    # graph — so plant the pre-convergence row directly.
+    linear_id = app.state.db.execute(
+        "INSERT INTO workflows(name, steps, inputs, created_by) "
+        "VALUES ('Linear only', ?, '[]', 1)",
+        (json.dumps([{"name": "One", "instruction": "Do it"}]),),
+    ).lastrowid
     rejected = client.post(
         "/api/graph/jobs",
-        json={"title": "Wrong engine", "workflow_id": linear["id"], "graph": _chain_graph()},
+        json={"title": "Wrong engine", "workflow_id": linear_id, "graph": _chain_graph()},
     )
     assert rejected.status_code == 404
     declared = [{"id": "brief", "label": "Brief", "kind": "text", "required": True}]
@@ -394,8 +398,12 @@ def test_save_reviewed_graph_as_reusable_template(tmp_path):
         item["id"] != template["id"]
         for item in client.get("/api/dashboard").json()["workflows"]
     )
+    # The classic route is a compatibility shim post-convergence: it accepts a
+    # graph template and freezes the job as a graph, it no longer 404s.
     classic_job = client.post("/api/jobs", json={"workflow_id": template["id"]})
-    assert classic_job.status_code == 404
+    assert classic_job.status_code == 200, classic_job.text
+    assert classic_job.json()["engine"] == "graph"
+    assert classic_job.json()["workflow_id"] == template["id"]
 
     reused = client.post(
         "/api/graph/jobs",

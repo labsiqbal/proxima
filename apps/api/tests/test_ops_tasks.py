@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 
 from proxima_api.main import create_app
@@ -24,6 +26,25 @@ def _client(app):
     return client
 
 
+def _agent_node_state(app, job_id):
+    """The single agent node's state row for a 1-node media/ad-hoc graph task."""
+    graph = app.state.db.execute("SELECT graph FROM jobs WHERE id=?", (job_id,)).fetchone()["graph"]
+    agent = next(n for n in json.loads(graph)["nodes"] if n.get("type") == "agent")
+    return dict(
+        app.state.db.execute(
+            "SELECT * FROM node_states WHERE job_id=? AND node_id=?",
+            (job_id, agent["id"]),
+        ).fetchone()
+    )
+
+
+def _latest_node_run(app):
+    row = app.state.db.execute(
+        "SELECT * FROM runs WHERE kind='wf_node' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def test_link_completed_media_run_finishes_delegated_ops_task(tmp_path):
     app = _app(tmp_path)
     client = _client(app)
@@ -44,9 +65,10 @@ def test_link_completed_media_run_finishes_delegated_ops_task(tmp_path):
     assert linked.status_code == 200
     body = linked.json()
     assert body["status"] == "done"
-    assert body["steps_state"][0]["status"] == "done"
-    assert body["steps_state"][0]["run_id"] == run_id
-    assert "Generated image artifact" in body["steps_state"][0]["output_summary"]
+    node = _agent_node_state(app, job["id"])
+    assert node["status"] == "done"
+    assert node["run_id"] == run_id
+    assert "Generated image artifact" in json.loads(node["output"])
     repeated = client.post(f"/api/jobs/{job['id']}/link-run", json={"run_id": run_id})
     assert repeated.status_code == 200
     assert repeated.json()["status"] == "done"
@@ -75,11 +97,14 @@ def test_adhoc_task_uses_selected_agent_profile(tmp_path):
     session = app.state.db.execute("SELECT profile_id FROM sessions WHERE id=?", (job["session_id"],)).fetchone()
     assert session["profile_id"] == profile["id"]
     assert client.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    run = app.state.db.execute("SELECT profile_id FROM runs WHERE session_id=? ORDER BY id DESC LIMIT 1", (job["session_id"],)).fetchone()
+    run = _latest_node_run(app)
     assert run["profile_id"] == profile["id"]
 
 
-def test_link_failed_media_run_marks_task_failed(tmp_path):
+def test_link_failed_media_run_pauses_task_with_failed_node(tmp_path):
+    # Graph semantics: a failed media run fails the single node's attempt and
+    # the plan pauses in review (exactly as if the runner itself had failed),
+    # rather than hard-failing the whole job row.
     app = _app(tmp_path)
     client = _client(app)
     assert client.post("/api/projects", json={"slug": "alpha", "name": "Alpha"}).status_code == 201
@@ -95,8 +120,10 @@ def test_link_failed_media_run_marks_task_failed(tmp_path):
     )
     linked = client.post(f"/api/jobs/{job['id']}/link-run", json={"run_id": run_id})
     assert linked.status_code == 200
-    assert linked.json()["status"] == "failed"
-    assert "provider unavailable" in linked.json()["steps_state"][0]["error"]
+    assert linked.json()["status"] == "review"
+    node = _agent_node_state(app, job["id"])
+    assert node["status"] == "failed"
+    assert "provider unavailable" in (node["error"] or "")
 
 
 def test_autonomous_task_finishes_without_final_review(tmp_path):
@@ -104,11 +131,16 @@ def test_autonomous_task_finishes_without_final_review(tmp_path):
     client = _client(app)
     job = client.post("/api/jobs", json={"input": {"brief": "complete independently", "execution_policy": "autonomous"}}).json()
     assert client.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    run = app.state.db.execute("SELECT * FROM runs WHERE session_id=? ORDER BY id DESC LIMIT 1", (job["session_id"],)).fetchone()
-    app.state.worker._advance_job(dict(run), "Finished independently")
+    run = _latest_node_run(app)
+    app.state.db.execute(
+        "UPDATE runs SET status='completed', finished_at=CURRENT_TIMESTAMP WHERE id=?",
+        (run["id"],),
+    )
+    app.state.worker._advance_job(run, "Finished independently")
     completed = client.get(f"/api/jobs/{job['id']}").json()
     assert completed["status"] == "done"
-    assert completed["steps_state"][0]["output_summary"] == "Finished independently"
+    node = _agent_node_state(app, job["id"])
+    assert json.loads(node["output"]) == "Finished independently"
 
 
 def test_guarded_ops_task_lands_without_final_review(tmp_path):
@@ -126,12 +158,14 @@ def test_guarded_ops_task_lands_without_final_review(tmp_path):
     ).json()
 
     assert client.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    run = app.state.db.execute(
-        "SELECT * FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
-        (job["session_id"],),
-    ).fetchone()
-    app.state.worker._advance_job(dict(run), "Report written")
+    run = _latest_node_run(app)
+    app.state.db.execute(
+        "UPDATE runs SET status='completed', finished_at=CURRENT_TIMESTAMP WHERE id=?",
+        (run["id"],),
+    )
+    app.state.worker._advance_job(run, "Report written")
 
     completed = client.get(f"/api/jobs/{job['id']}").json()
     assert completed["status"] == "done"
-    assert completed["steps_state"][0]["output_summary"] == "Report written"
+    node = _agent_node_state(app, job["id"])
+    assert json.loads(node["output"]) == "Report written"

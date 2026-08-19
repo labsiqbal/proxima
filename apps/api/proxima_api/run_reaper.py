@@ -104,6 +104,22 @@ class RunReaper:
         )
         return cur.rowcount or 0
 
+    def mark_graph_job_failed(self, job: sqlite3.Row | dict[str, Any], error: str) -> int:
+        """Mark a running graph job and its unfinished nodes failed. Caller holds db_lock."""
+        db = self.app.state.worker_db
+        cur = db.execute(
+            "UPDATE jobs SET status='failed', finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running' AND engine='graph'",
+            (job["id"],),
+        )
+        if cur.rowcount:
+            db.execute(
+                "UPDATE node_states SET status='failed', error=?, "
+                "finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+                "WHERE job_id=? AND status NOT IN ('done', 'failed')",
+                ((error or "")[:500], job["id"]),
+            )
+        return cur.rowcount or 0
+
     def reap_orphaned_jobs(self) -> int:
         """Fail running jobs that no longer have a queued/running run to advance them."""
         db = self.app.state.worker_db
@@ -123,4 +139,29 @@ class RunReaper:
             failed = 0
             for job in rows:
                 failed += self.mark_job_failed(job, "Job stalled (no active run)")
+            # Graph equivalent: a graph job's runs live on its per-node
+            # sessions, never on jobs.session_id. A running graph job with no
+            # active run on ANY of its sessions can never advance (node runs
+            # that die mid-flight already fail their node via fail_run, so
+            # reaching this sweep means the job stranded without one). Nodes
+            # parked in 'review' are waiting on the owner, not orphaned.
+            graph_rows = db.execute(
+                """
+                SELECT * FROM jobs j
+                WHERE j.status = 'running'
+                  AND j.engine = 'graph'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM runs r
+                    JOIN sessions s ON s.id = r.session_id
+                    WHERE s.job_id = j.id
+                      AND r.status IN ('queued', 'running')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM node_states ns
+                    WHERE ns.job_id = j.id AND ns.status = 'review'
+                  )
+                """
+            ).fetchall()
+            for job in graph_rows:
+                failed += self.mark_graph_job_failed(job, "Job stalled (no active run)")
             return failed

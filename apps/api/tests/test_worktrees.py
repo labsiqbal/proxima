@@ -379,7 +379,9 @@ def test_autonomous_repo_task_still_stops_for_diff_review(tmp_path: Path):
     started = client.post(f"/api/jobs/{job['id']}/start")
     assert started.status_code == 200, started.text
     run = app.state.db.execute(
-        "SELECT * FROM runs WHERE session_id = ?", (job["session_id"],)
+        "SELECT r.* FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ? ORDER BY r.id DESC LIMIT 1",
+        (job["id"],),
     ).fetchone()
 
     app.state.worker._advance_job(dict(run), "Completed the requested change")
@@ -681,7 +683,15 @@ def _run_repo_job_and_capture_cwd(tmp_path: Path) -> tuple[str, dict, Path]:
                     break
                 time.sleep(0.05)
             assert status == "review", f"job did not reach review: {status}"
-            msgs = c.get(f"/api/sessions/{job['session_id']}/messages").json()["messages"]
+            # Graph jobs run each node in its own session, so the agent's
+            # messages land there, not on the job's own session.
+            node_session_id = app.state.db.execute(
+                "SELECT r.session_id FROM runs r JOIN sessions s "
+                "ON s.id = r.session_id WHERE s.job_id = ? "
+                "ORDER BY r.id DESC LIMIT 1",
+                (job["id"],),
+            ).fetchone()["session_id"]
+            msgs = c.get(f"/api/sessions/{node_session_id}/messages").json()["messages"]
             reported = next(m["content"] for m in msgs if "ran-in:" in (m.get("content") or ""))
             payload = c.get(f"/api/jobs/{job['id']}").json()
             return reported.split("ran-in:", 1)[1].strip(), payload, repo

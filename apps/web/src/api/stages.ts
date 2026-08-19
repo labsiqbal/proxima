@@ -4,7 +4,7 @@ import { api } from './client'
 // from <ops>/stages/NN_<slug>/ on disk. Stages are opt-in - a project without
 // any runs ad-hoc exactly as before, so an empty list is a normal state, never
 // an error. "icm" stays in the type names so this stage vocabulary can never be
-// read as a workflow's IterateStage steps.
+// read as a workflow's graph nodes.
 export type IcmStage = {
   slug: string
   nn: string

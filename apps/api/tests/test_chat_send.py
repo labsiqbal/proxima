@@ -27,6 +27,42 @@ def wait_media_run(app, run_id: int, timeout: float = 8.0) -> str:
     raise AssertionError(f"media run {run_id} did not finish within {timeout}s")
 
 
+def _plant_completed_run(app, session_id: int, *, project_id: int | None = None) -> int:
+    """A finished run with its assistant message and the standard event trail —
+    the fixture the retired instant_result path used to provide."""
+    owner = app.state.db.execute("SELECT id FROM users ORDER BY id LIMIT 1").fetchone()["id"]
+    profile = app.state.db.execute(
+        "SELECT * FROM profiles WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1",
+        (owner,),
+    ).fetchone()
+    run_id = app.state.db.execute(
+        "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, "
+        "started_at, finished_at) VALUES (?, ?, ?, ?, ?, 'completed', 'prompt', "
+        "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        (session_id, project_id, owner, profile["id"], profile["runner_id"]),
+    ).lastrowid
+    app.state.db.execute(
+        "INSERT INTO messages(session_id, role, content, author) VALUES (?, 'user', 'Run step 1', 'bob')",
+        (session_id,),
+    )
+    msg_id = app.state.db.execute(
+        "INSERT INTO messages(session_id, role, content, author, run_id) VALUES (?, 'assistant', 'test received', ?, ?)",
+        (session_id, profile["name"], run_id),
+    ).lastrowid
+    for event_type, payload in (
+        ("run.queued", {}),
+        ("run.started", {}),
+        ("message.complete", {"message_id": msg_id, "text": "test received", "output_links": []}),
+        ("run.completed", {"stop_reason": "instant"}),
+    ):
+        app.state.db.execute(
+            "INSERT INTO events(run_id, session_id, project_id, seq, type, payload) "
+            "VALUES (?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?), ?, ?)",
+            (run_id, session_id, project_id, session_id, event_type, json.dumps(payload)),
+        )
+    return int(run_id)
+
+
 class PermissionSpy:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
@@ -890,69 +926,6 @@ def test_cancel_brainstorm_parent_emits_child_cancelled_card(tmp_path):
     assert cancelled_card["payload"]["round_label"] == "Idea lane 1"
 
 
-def test_workflow_iterate_instant_result_completes_without_worker(tmp_path):
-    app = create_app(
-        {
-            "database_path": str(tmp_path / "proxima.db"),
-            "workspace_root": str(tmp_path / "workspace"),
-            "projectctl_path": "/usr/bin/true",
-            "seed_users": [{"username": "bob", "os_user": "bob"}],
-            "start_worker": False,
-        }
-    )
-    client = TestClient(app)
-    token = client.post("/auth/auto").json()["token"]
-    headers = {"Authorization": f"Bearer {token}"}
-    session_id = client.post(
-        "/api/sessions", headers=headers, json={"title": "iterate"}
-    ).json()["id"]
-
-    rejected = client.post(
-        f"/api/sessions/{session_id}/runs",
-        headers=headers,
-        json={
-            "message": "prompt",
-            "display_message": "Run step 1",
-            "instant_result": "test received",
-        },
-    )
-    assert rejected.status_code == 400
-
-    _wf_id = app.state.db.execute("INSERT INTO workflows(name) VALUES ('wf')").lastrowid
-    app.state.db.execute(
-        "UPDATE sessions SET workflow_id = ? WHERE id = ?", (_wf_id, session_id)
-    )
-    res = client.post(
-        f"/api/sessions/{session_id}/runs",
-        headers=headers,
-        json={
-            "message": "prompt",
-            "display_message": "Run step 1",
-            "instant_result": "test received",
-        },
-    )
-
-    body = res.json()
-    assert body["status"] == "completed"
-    assert (
-        client.get(f"/api/runs/{body['run_id']}", headers=headers).json()["status"]
-        == "completed"
-    )
-    messages = client.get(
-        f"/api/sessions/{session_id}/messages", headers=headers
-    ).json()["messages"]
-    assert [m["content"] for m in messages] == ["Run step 1", "test received"]
-    events = client.get(f"/api/sessions/{session_id}/events", headers=headers).json()[
-        "events"
-    ]
-    assert [e["type"] for e in events] == [
-        "run.queued",
-        "run.started",
-        "message.complete",
-        "run.completed",
-    ]
-
-
 def test_delete_completed_run_removes_result_messages_and_events(tmp_path):
     app = create_app(
         {
@@ -973,20 +946,12 @@ def test_delete_completed_run_removes_result_messages_and_events(tmp_path):
     app.state.db.execute(
         "UPDATE sessions SET workflow_id = ? WHERE id = ?", (_wf_id, session_id)
     )
-    body = client.post(
-        f"/api/sessions/{session_id}/runs",
-        headers=headers,
-        json={
-            "message": "prompt",
-            "display_message": "Run step 1",
-            "instant_result": "test received",
-        },
-    ).json()
+    run_id = _plant_completed_run(app, session_id)
 
-    res = client.delete(f"/api/runs/{body['run_id']}", headers=headers)
+    res = client.delete(f"/api/runs/{run_id}", headers=headers)
 
     assert res.status_code == 200
-    assert client.get(f"/api/runs/{body['run_id']}", headers=headers).status_code == 404
+    assert client.get(f"/api/runs/{run_id}", headers=headers).status_code == 404
     assert (
         client.get(f"/api/sessions/{session_id}/messages", headers=headers).json()[
             "messages"
@@ -1026,15 +991,10 @@ def test_delete_session_artifact_scrubs_stale_message_and_event_links(tmp_path):
     app.state.db.execute(
         "UPDATE sessions SET workflow_id = ? WHERE id = ?", (_wf_id, session_id)
     )
-    run_id = client.post(
-        f"/api/sessions/{session_id}/runs",
-        headers=headers,
-        json={
-            "message": "prompt",
-            "display_message": "Run step 1",
-            "instant_result": "done",
-        },
-    ).json()["run_id"]
+    project = app.state.db.execute(
+        "SELECT id FROM projects WHERE slug = 'alpha'"
+    ).fetchone()
+    run_id = _plant_completed_run(app, session_id, project_id=project["id"])
     link = {
         "type": "doc",
         "title": "out.md",

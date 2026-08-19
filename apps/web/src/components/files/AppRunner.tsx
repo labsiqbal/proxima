@@ -30,7 +30,7 @@ export function AppRunner({ token, slug, onClose, onOpenViewport, initialDir, in
   slug: string
   /**
    * Close affordance for hosts that embed these controls inline and have no
-   * chrome of their own (the deliverable record, the iterate stage). Omitted by
+   * chrome of their own (the deliverable record). Omitted by
    * the tool dock: there the panel's tab row owns closing, and rendering a
    * second ✕ directly under it stacked two close buttons on the same edge
    * (#161). One container, one way to close it.

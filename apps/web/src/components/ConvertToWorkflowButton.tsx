@@ -15,7 +15,6 @@ export function ConvertToWorkflowButton({
 	onError,
 	label = "Slice into plan",
 	busyLabel = "Slicing into plan…",
-	engine = "auto",
 }: {
 	token: string;
 	sessionId: number;
@@ -24,7 +23,6 @@ export function ConvertToWorkflowButton({
 	onError?: (message: string) => void;
 	label?: string;
 	busyLabel?: string;
-	engine?: "auto" | "linear" | "graph";
 }) {
 	const [pending, setPending] = React.useState(false);
 	// Match the draft to THIS promote's run_id — not a stale replayed draft from an
@@ -89,7 +87,7 @@ export function ConvertToWorkflowButton({
 		const seq = ++actionSeq.current;
 		setPending(true);
 		try {
-			const r = await promoteWorkflow(token, sessionId, profileId, engine);
+			const r = await promoteWorkflow(token, sessionId, profileId);
 			if (!mountedRef.current || seq !== actionSeq.current) return;
 			pendingRun.current = r.run_id;
 		} catch (e) {

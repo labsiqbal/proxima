@@ -887,9 +887,13 @@ resizing Plan Chat, workflow metadata, or the selected-node inspector refits the
 measured canvas so the whole graph stays visible while preserving deliberate
 pan/zoom intent (details in [workflow-graph.md](workflow-graph.md)).
 The **Sequential recipe editor is retired** — a linear recipe is a graph with no
-branches. The linear engine remains for pre-existing jobs; `IterateStage` is still
-reachable from an old session carrying `workflow_id`, but no new linear workflow can be
-authored.
+branches. The linear engine is in **drain**: every creation path (ad-hoc task,
+Master delegation, media task, slicer draft, template, scheduler) now produces
+graph jobs, migration 66 converted stored linear templates and queued linear jobs
+to chain graphs, and the IterateStage surface is removed. The linear execution
+shim (`_start_linear`, step advancer, linear satpam/reaper branches, whole-job
+cancel) remains only so jobs that were already `running`/`review` at convergence
+finish honestly; startup logs a warning while any are still in flight.
 The library home remembers its last selected **Drafts**, **Workflows**, or **Runs** tab
 and presents each as a table. The Workflows tab is one reusable-workflow table: each row
 shows **Availability** (active or paused) separately from the joined **Automation**
@@ -925,10 +929,12 @@ drafts, since a template was already reviewed when it was saved.
 
 **Why:** Every execution — a workflow run or an ad-hoc 1-step task — as one trackable
 pipeline.
-**How:** classic `engine='linear'` jobs use a frozen step snapshot and run
-sequentially in one ACP session (context carries free). Graph jobs (**plans**) share
-the job lifecycle but keep per-node state in `node_states` and are listed via the
-graph API. The API adds one effective run projection and normalizes timestamp fields
+**How:** all new jobs are graph jobs (**plans**): ad-hoc tasks and Master
+delegations synthesize a 1-node graph, recipes become chains, and per-node state
+lives in `node_states`; runs live on per-node sessions. Legacy `engine='linear'`
+jobs (frozen step snapshot, one shared ACP session) remain readable/runnable only
+as the drain path for pre-convergence in-flight work, and stay listed via the
+classic jobs API for history. The API adds one effective run projection and normalizes timestamp fields
 before responses. Tasks, Workflows, Attention, mounted Task detail, and expanded plan
 nodes consume that contract. Mounted Task detail also listens to durable `job.update`
 events for owner mutations; running polling remains only a progress fallback.

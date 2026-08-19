@@ -469,7 +469,6 @@ class TaskDelegationService:
             origin_focus_captured = True
 
         recipe = None
-        engine = "linear"
         graph = None
         if request.recipe_id is not None:
             recipe = conn.execute(
@@ -488,7 +487,6 @@ class TaskDelegationService:
                     "Recipe belongs to a different Container",
                 )
             if recipe["graph"] is not None:
-                engine = "graph"
                 try:
                     graph = normalize_graph(recipe["graph"])
                 except GraphValidationError as exc:
@@ -508,28 +506,41 @@ class TaskDelegationService:
                         "recipe_area_mismatch",
                         "Recipe names a different repo Area than this Task",
                     )
+            else:
+                # A legacy linear recipe row that predates migration 66: freeze
+                # its steps into the equivalent chain graph so the job lands on
+                # the graph engine like every other new Task.
+                try:
+                    steps = json.loads(recipe["steps"] or "[]")
+                except json.JSONDecodeError as exc:
+                    raise TaskDelegationError(
+                        "invalid_recipe", "Recipe steps are invalid"
+                    ) from exc
+                if not isinstance(steps, list) or not steps:
+                    raise TaskDelegationError(
+                        "invalid_recipe", "Recipe has no runnable steps"
+                    )
+                try:
+                    inputs = json.loads(recipe["inputs"] or "[]")
+                except json.JSONDecodeError:
+                    inputs = []
+                if not isinstance(inputs, list):
+                    inputs = []
+                graph = wf.linear_steps_to_graph(steps, inputs)
 
-        if engine == "graph":
-            steps_state: list[dict[str, Any]] = []
-        elif recipe is not None:
-            try:
-                steps = json.loads(recipe["steps"] or "[]")
-            except json.JSONDecodeError as exc:
-                raise TaskDelegationError(
-                    "invalid_recipe", "Recipe steps are invalid"
-                ) from exc
-            if not isinstance(steps, list) or not steps:
-                raise TaskDelegationError(
-                    "invalid_recipe", "Recipe has no runnable steps"
-                )
-            steps_state = [
-                wf.step_state_from(step, dict(request.input_data)) for step in steps
-            ]
-        else:
-            step = wf.normalize_steps(
-                [{"name": "Task", "instruction": brief}]
-            )[0]
-            steps_state = [wf.step_state_from(step, dict(request.input_data))]
+        if graph is None:
+            # An ad-hoc brief is a one-step recipe: synthesize the equivalent
+            # single-agent-node graph (trigger -> node) instead of a linear job.
+            # The node carries the Task's exact target Area so repo work binds
+            # its worktree (and repo supervision) exactly as the linear 1-step
+            # job did.
+            graph = wf.linear_steps_to_graph(
+                [{"name": "Task", "instruction": brief}],
+                target=(
+                    str(area["rel_path"]) if area["kind"] == "code" else "ops"
+                ),
+            )
+        steps_state: list[dict[str, Any]] = []
 
         input_data = dict(request.input_data)
         # Preserve the existing Work API's input projection. Missing policy has
@@ -552,7 +563,7 @@ class TaskDelegationService:
             "origin_focus_epoch_id": origin_focus_epoch_id,
             "origin_focus_captured": origin_focus_captured,
             "recipe": recipe,
-            "engine": engine,
+            "engine": "graph",
             "graph": graph,
             "steps_state": steps_state,
             "input_data": input_data,
@@ -874,7 +885,7 @@ class TaskDelegationService:
         profile: Mapping[str, Any],
         input_data: Mapping[str, Any],
         recipe_id: int | None = None,
-        steps: list[dict[str, Any]] | None = None,
+        graph: dict[str, Any] | None = None,
         connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any]:
         """Compatibility for historical project-less Work API jobs.
@@ -882,16 +893,15 @@ class TaskDelegationService:
         New delegated work cannot use this path because it has no Container or
         Area to audit. It stays server-owned so old API clients retain their
         scratch-work behavior while scoped UI and Master callers use the durable
-        delegation contract.
+        delegation contract. The job freezes as a graph like every other new
+        Task — the linear factory is retired, so `steps_state` stays empty by
+        design and the work lives in `node_states`.
         """
         conn = connection or self.db_factory()
         user_id = self._as_int(user.get("id"), "user_id")
-        state_steps = steps or [
-            wf.step_state_from(
-                wf.normalize_steps([{"name": "Task", "instruction": brief}])[0],
-                dict(input_data),
-            )
-        ]
+        frozen = graph or wf.linear_steps_to_graph(
+            [{"name": "Task", "instruction": brief}]
+        )
         with self.app.state.db_lock:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -903,17 +913,25 @@ class TaskDelegationService:
                 )
                 job_cur = conn.execute(
                     "INSERT INTO jobs("
-                    "workflow_id, session_id, title, input, steps_state, created_by"
-                    ") VALUES (?, ?, ?, ?, ?, ?)",
+                    "workflow_id, session_id, title, input, steps_state, engine, "
+                    "graph, created_by"
+                    ") VALUES (?, ?, ?, ?, '[]', 'graph', ?, ?)",
                     (
                         recipe_id,
                         session_cur.lastrowid,
                         title,
                         json.dumps(dict(input_data), ensure_ascii=False),
-                        json.dumps(state_steps, ensure_ascii=False),
+                        json.dumps(frozen, ensure_ascii=False),
                         user_id,
                     ),
                 )
+                for node in frozen["nodes"]:
+                    conn.execute(
+                        "INSERT INTO node_states("
+                        "job_id, node_id, status, output_kind"
+                        ") VALUES (?, ?, 'pending', ?)",
+                        (job_cur.lastrowid, node["id"], node["output_kind"]),
+                    )
                 conn.execute(
                     "UPDATE sessions SET job_id = ? WHERE id = ?",
                     (job_cur.lastrowid, session_cur.lastrowid),

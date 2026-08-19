@@ -33,7 +33,9 @@ from .db import (
     prune_unparseable_schema_triggers,
     restore_schema_triggers,
 )
+from .graph import GraphValidationError
 from .runner_specs import FALLBACK_RUNNER
+from .workflows import linear_steps_to_graph
 
 # (version, human description, apply function[, opts]).
 # opts is an optional 4th element, e.g. {"no_auto_tx": True} for a migration that
@@ -6687,6 +6689,92 @@ def _add_node_states_envelope(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE node_states ADD COLUMN envelope TEXT")
 
 
+def _convert_linear_to_graph(conn: sqlite3.Connection) -> None:
+    """Convert linear recipes and queued linear jobs onto the graph engine.
+
+    The linear engine is retired as a factory (ADR-0001 convergence): every new
+    template and job is a graph, and the linear shim only drains jobs already
+    running or in review. This migration moves the two stored populations that
+    are safe to move:
+
+    - ``workflows`` with ``graph IS NULL`` and at least one step: steps convert
+      via ``linear_steps_to_graph`` (manual trigger carrying the intake form,
+      one agent node per step, chain edges), the graph is stored, and ``steps``
+      is cleared to '[]' so the ``graph IS NOT NULL`` discriminator holds.
+      Recipes with no steps were already no-ops and are left alone.
+    - ``jobs`` with ``engine='linear' AND status='queued'``: the frozen
+      ``steps_state`` becomes a frozen chain graph, ``node_states`` rows are
+      created as pending, the engine flips to 'graph', and ``steps_state`` is
+      cleared. A queued job has no session context yet, so the move is total.
+      ``running``/``review`` jobs are untouched — they finish on the shim.
+
+    Rows whose stored JSON cannot be parsed or converted are skipped: the
+    scheduler's loud skip surfaces any linear template that survives.
+    """
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    if "workflows" in tables:
+        wf_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(workflows)").fetchall()
+        }
+        if {"id", "graph", "steps", "inputs"}.issubset(wf_cols):
+            rows = conn.execute(
+                "SELECT id, steps, inputs FROM workflows WHERE graph IS NULL"
+            ).fetchall()
+            for row in rows:
+                try:
+                    steps = json.loads(row["steps"] or "[]")
+                    inputs = json.loads(row["inputs"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(steps, list) or not steps:
+                    continue
+                if not isinstance(inputs, list):
+                    inputs = []
+                try:
+                    graph = linear_steps_to_graph(steps, inputs)
+                except GraphValidationError:
+                    continue
+                conn.execute(
+                    "UPDATE workflows SET graph = ?, steps = '[]' WHERE id = ?",
+                    (json.dumps(graph, ensure_ascii=False), row["id"]),
+                )
+    if {"jobs", "node_states"}.issubset(tables):
+        job_cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if {"id", "engine", "status", "steps_state", "graph"}.issubset(job_cols):
+            rows = conn.execute(
+                "SELECT id, steps_state FROM jobs "
+                "WHERE engine = 'linear' AND status = 'queued'"
+            ).fetchall()
+            for row in rows:
+                try:
+                    steps_state = json.loads(row["steps_state"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(steps_state, list) or not steps_state:
+                    continue
+                try:
+                    graph = linear_steps_to_graph(steps_state)
+                except GraphValidationError:
+                    continue
+                conn.execute(
+                    "UPDATE jobs SET engine = 'graph', graph = ?, steps_state = '[]' "
+                    "WHERE id = ?",
+                    (json.dumps(graph, ensure_ascii=False), row["id"]),
+                )
+                for node in graph["nodes"]:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO node_states("
+                        "job_id, node_id, status, output_kind"
+                        ") VALUES (?, ?, 'pending', ?)",
+                        (row["id"], node["id"], node["output_kind"]),
+                    )
+
+
 MIGRATIONS: list[Migration] = [
     (1, "add messages.author (chat sender / agent name)", _add_messages_author),
     (2, "add profiles.runner_id", _add_profiles_runner_id),
@@ -6987,6 +7075,11 @@ MIGRATIONS: list[Migration] = [
         65,
         "add jobs plan-approval gate columns (spec + hash-bound approval)",
         _add_jobs_plan_approval,
+    ),
+    (
+        66,
+        "convert linear workflow templates and queued linear jobs to graphs",
+        _convert_linear_to_graph,
     ),
 ]
 

@@ -39,73 +39,155 @@ def _latest_run(app, session_id):
     return dict(row) if row else None
 
 
+def _latest_node_run(app):
+    """The most recent graph-node run (kind 'wf_node') — node runs live on
+    per-node sessions, not on the job's own session."""
+    row = app.state.db.execute(
+        "SELECT * FROM runs WHERE kind = 'wf_node' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _job_graph(app, job_id):
+    row = app.state.db.execute("SELECT graph FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return json.loads(row["graph"])
+
+
+def _node_states(app, job_id):
+    return {
+        r["node_id"]: dict(r)
+        for r in app.state.db.execute(
+            "SELECT * FROM node_states WHERE job_id = ?", (job_id,)
+        ).fetchall()
+    }
+
+
+def _agent_node_id(app, job_id):
+    graph = _job_graph(app, job_id)
+    agents = [n["id"] for n in graph["nodes"] if n.get("type") == "agent"]
+    assert len(agents) == 1
+    return agents[0]
+
+
+def _finish_node_run(app, answer):
+    """Complete the latest node run and push its answer through the worker's
+    advance path, exactly as a finished runner turn would."""
+    run = _latest_node_run(app)
+    app.state.db.execute(
+        "UPDATE runs SET status='completed', finished_at=CURRENT_TIMESTAMP WHERE id=?",
+        (run["id"],),
+    )
+    app.state.worker._advance_job(run, answer)
+
+
+def _plant_linear_job(app, job, steps_state, *, status="running", current_step_idx=0):
+    """Rewire a freshly created job into an in-flight LINEAR job, the shape the
+    pre-conversion factory left behind (drain shim): no graph, no node_states,
+    a frozen steps_state on the job row."""
+    db = app.state.db
+    db.execute("DELETE FROM node_states WHERE job_id = ?", (job["id"],))
+    db.execute(
+        "UPDATE jobs SET engine='linear', graph=NULL, status=?, "
+        "started_at=CURRENT_TIMESTAMP, current_step_idx=?, steps_state=? WHERE id=?",
+        (status, current_step_idx, json.dumps(steps_state), job["id"]),
+    )
+
+
 def test_create_job_from_workflow_snapshots_steps(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
     wid = _make_workflow(c, [{"name": "A", "instruction": "do a"}, {"name": "B", "instruction": "do b"}])
     job = c.post("/api/jobs", json={"workflow_id": wid, "input": {"brief": "make X"}}).json()
     assert job["status"] == "queued"
-    assert [s["name"] for s in job["steps_state"]] == ["A", "B"]
-    assert all(s["status"] == "queued" for s in job["steps_state"])
+    assert job["engine"] == "graph"
+    graph = _job_graph(app, job["id"])
+    agents = [n for n in graph["nodes"] if n.get("type") == "agent"]
+    assert [n["name"] for n in agents] == ["A", "B"]
+    states = _node_states(app, job["id"])
+    assert len(states) == 3  # trigger + A + B
+    assert all(s["status"] == "pending" for s in states.values())
     assert job["session_id"]
 
 
-def test_create_job_substitutes_inputs_in_step_snapshot(tmp_path):
+def test_create_job_freezes_graph_with_trigger_inputs(tmp_path):
+    # The linear snapshot substituted {{var}} into each step at create time; a
+    # graph job freezes the recipe as authored and carries the run input on the
+    # trigger node instead — substitution happens per node at dispatch.
     app = _app(tmp_path)
     c = _client(app)
-    wid = _make_workflow(c, [{"name": "A", "instruction": "do {{topic}}", "expected_output": "summary for {{topic}}", "rules": "mention {{topic}}"}])
+    wid = c.post("/api/workflows", json={
+        "name": "W",
+        "steps": [{"name": "A", "instruction": "do {{topic}}", "expected_output": "summary for {{topic}}", "rules": "mention {{topic}}"}],
+        "inputs": [{"id": "topic", "label": "Topic", "kind": "text", "required": True}],
+    }).json()["id"]
     job = c.post("/api/jobs", json={"workflow_id": wid, "input": {"topic": "launch plan"}}).json()
-    step = job["steps_state"][0]
-    assert step["instruction"] == "do launch plan"
-    assert step["expected_output"] == "summary for launch plan"
-    assert step["rules"] == "mention launch plan"
+    graph = _job_graph(app, job["id"])
+    agent = next(n for n in graph["nodes"] if n.get("type") == "agent")
+    assert agent["instruction"] == "do {{topic}}"
+    assert agent["expected_output"] == "summary for {{topic}}"
+    assert agent["rules"] == "mention {{topic}}"
+    trigger = next(n for n in graph["nodes"] if n.get("type") == "trigger")
+    assert [i["id"] for i in trigger["inputs"]] == ["topic"]
+    assert json.loads(
+        app.state.db.execute("SELECT input FROM jobs WHERE id = ?", (job["id"],)).fetchone()["input"]
+    ) == {"topic": "launch plan"}
 
 
-def test_create_adhoc_job_single_step(tmp_path):
+def test_create_adhoc_job_single_agent_node(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
     job = c.post("/api/jobs", json={"input": {"brief": "just do this"}}).json()
     assert job["workflow_id"] is None
-    assert len(job["steps_state"]) == 1
-    assert job["steps_state"][0]["instruction"] == "just do this"
+    assert job["engine"] == "graph"
+    assert job["steps_state"] == []
+    graph = _job_graph(app, job["id"])
+    agents = [n for n in graph["nodes"] if n.get("type") == "agent"]
+    assert len(agents) == 1
+    assert agents[0]["instruction"] == "just do this"
 
 
-def test_executor_advances_steps_then_review(tmp_path):
+def test_executor_advances_nodes_then_review(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
     wid = _make_workflow(c, [{"name": "A", "instruction": "do a"}, {"name": "B", "instruction": "do b"}])
     job = c.post("/api/jobs", json={"workflow_id": wid}).json()
-    jid, sid = job["id"], job["session_id"]
+    jid = job["id"]
+    graph = _job_graph(app, jid)
+    node_a, node_b = [n["id"] for n in graph["nodes"] if n.get("type") == "agent"]
 
     assert c.post(f"/api/jobs/{jid}/start").status_code == 200
     j = c.get(f"/api/jobs/{jid}").json()
     assert j["status"] == "running"
-    assert j["steps_state"][0]["status"] == "running"
+    assert _node_states(app, jid)[node_a]["status"] == "running"
 
-    # simulate the worker completing step 0
-    app.state.worker._advance_job(_latest_run(app, sid), "keywords found")
+    # simulate the worker completing node A -> node B dispatches
+    _finish_node_run(app, "keywords found")
     j = c.get(f"/api/jobs/{jid}").json()
-    assert j["steps_state"][0]["status"] == "done"
-    assert j["steps_state"][0]["output_summary"] == "keywords found"
-    assert j["current_step_idx"] == 1
-    assert j["steps_state"][1]["status"] == "running"
+    states = _node_states(app, jid)
+    assert states[node_a]["status"] == "done"
+    assert json.loads(states[node_a]["output"]) == "keywords found"
+    assert states[node_b]["status"] == "running"
 
-    # complete step 1 -> last step -> review
-    app.state.worker._advance_job(_latest_run(app, sid), "draft done")
+    # complete node B -> last node -> final review
+    _finish_node_run(app, "draft done")
     j = c.get(f"/api/jobs/{jid}").json()
-    assert j["steps_state"][1]["status"] == "done"
+    assert _node_states(app, jid)[node_b]["status"] == "done"
     assert j["status"] == "review"
 
 
-def test_jobs_list_filter_and_approve(tmp_path):
+def test_jobs_list_serves_linear_history_only(tmp_path):
+    # New jobs are graph jobs: they surface via /api/graph/jobs and are
+    # excluded from the classic linear list BY DESIGN (drain window).
     app = _app(tmp_path)
     c = _client(app)
     job = c.post("/api/jobs", json={"input": {"brief": "x"}}).json()
     res = c.get("/api/jobs").json()
-    assert "items" in res and "total" in res and res["total"] >= 1
-    assert any(it["id"] == job["id"] for it in c.get("/api/jobs?status=queued").json()["items"])
+    assert res["total"] == 0 and res["items"] == []
+    graph_items = c.get("/api/graph/jobs").json()["items"]
+    assert any(it["id"] == job["id"] for it in graph_items)
 
-    # force to review, then approve -> done
+    # force to review, then approve -> done (the final-approval door is
+    # engine-agnostic: it settles the job row, not the step list)
     app.state.db.execute("UPDATE jobs SET status='review' WHERE id=?", (job["id"],))
     approved = c.post(f"/api/jobs/{job['id']}/approve").json()
     assert approved["status"] == "done"
@@ -118,11 +200,17 @@ def test_jobs_list_filters_by_effective_status(tmp_path):
         "/api/jobs",
         json={"input": {"brief": "surface the failed step"}},
     ).json()
-    app.state.db.execute(
-        "UPDATE jobs SET status = 'review', "
-        "steps_state = json_set(steps_state, '$[0].status', 'failed') "
-        "WHERE id = ?",
-        (job["id"],),
+    # Drain-shim fixture: the failed-step run projection is a linear history
+    # concern, so plant the in-flight linear shape the factory no longer writes.
+    _plant_linear_job(
+        app,
+        job,
+        [{
+            "id": "s1", "name": "Task", "instruction": "surface the failed step",
+            "status": "failed", "run_id": None, "output_summary": None,
+            "started_at": None, "finished_at": None, "error": "boom",
+        }],
+        status="review",
     )
 
     failed = client.get("/api/jobs?status=failed").json()
@@ -142,9 +230,7 @@ def test_final_approval_rolls_back_when_task_invalidation_cannot_commit(
     client = _client(app)
     job = client.post("/api/jobs", json={"input": {"brief": "x"}}).json()
     app.state.db.execute(
-        "UPDATE jobs SET status = 'review', "
-        "steps_state = json_set(steps_state, '$[0].status', 'done') "
-        "WHERE id = ?",
+        "UPDATE jobs SET status = 'review' WHERE id = ?",
         (job["id"],),
     )
 
@@ -162,34 +248,38 @@ def test_final_approval_rolls_back_when_task_invalidation_cannot_commit(
     assert dict(row) == {"status": "review", "finished_at": None}
 
 
-def test_new_job_defaults_to_linear_engine(tmp_path):
-    # ADR-0001 coexistence: every classic job is engine='linear'; the graph
-    # engine is opt-in and never the default.
+def test_new_job_defaults_to_graph_engine(tmp_path):
+    # ADR-0001 convergence: every new job is engine='graph' with a frozen
+    # graph; 'linear' survives only as the drain shim for in-flight jobs.
     app = _app(tmp_path)
     c = _client(app)
     job = c.post("/api/jobs", json={"input": {"brief": "x"}}).json()
-    row = app.state.db.execute("SELECT engine, graph FROM jobs WHERE id = ?", (job["id"],)).fetchone()
-    assert row["engine"] == "linear"
-    assert row["graph"] is None
+    row = app.state.db.execute("SELECT engine, graph, steps_state FROM jobs WHERE id = ?", (job["id"],)).fetchone()
+    assert row["engine"] == "graph"
+    assert row["graph"] is not None
+    assert row["steps_state"] == "[]"
 
 
 def test_graph_jobs_are_hidden_from_the_linear_activity_list(tmp_path):
-    # S2 hardening: a engine='graph' job (no steps_state) must not surface in the
-    # classic Activity list, which hard-binds steps_state/current_step_idx.
+    # The classic Activity list serves linear history only: a legacy linear row
+    # (planted — the factory no longer writes them) shows up, a graph job does not.
     app = _app(tmp_path)
     c = _client(app)
-    linear = c.post("/api/jobs", json={"input": {"brief": "linear one"}}).json()
+    graph_job = c.post("/api/jobs", json={"input": {"brief": "graph one"}}).json()
     app.state.db.execute(
-        "INSERT INTO jobs(title, status, engine, graph, created_by) VALUES ('graph one','queued','graph','{\"nodes\":[],\"edges\":[]}',?)",
-        (linear["created_by"],),
+        "INSERT INTO jobs(title, status, engine, steps_state, created_by) VALUES ('linear one','queued','linear','[]',?)",
+        (graph_job["created_by"],),
     )
-    ids = {it["id"] for it in c.get("/api/jobs").json()["items"]}
-    titles = {it["title"] for it in c.get("/api/jobs").json()["items"]}
-    assert linear["id"] in ids
-    assert "graph one" not in titles
+    items = c.get("/api/jobs").json()["items"]
+    titles = {it["title"] for it in items}
+    assert "linear one" in titles
+    assert graph_job["id"] not in {it["id"] for it in items}
 
 
 def test_jobs_list_filters_by_project_slug(tmp_path):
+    # Project-scoped jobs are graph jobs now: the linear list stays empty for
+    # both projects (it is legacy/history only) and the jobs surface through
+    # /api/graph/jobs with the same project filter.
     app = _app(tmp_path)
     c = _client(app)
     assert c.post("/api/projects", json={"slug": "alpha", "name": "Alpha"}).status_code == 201
@@ -197,13 +287,14 @@ def test_jobs_list_filters_by_project_slug(tmp_path):
     ja = c.post("/api/jobs", json={"project_slug": "alpha", "input": {"brief": "alpha job"}}).json()
     jb = c.post("/api/jobs", json={"project_slug": "beta", "input": {"brief": "beta job"}}).json()
 
-    alpha = c.get("/api/jobs?project_slug=alpha").json()["items"]
-    beta = c.get("/api/jobs?project_slug=beta").json()["items"]
+    assert c.get("/api/jobs?project_slug=alpha").json()["items"] == []
+    assert c.get("/api/jobs?project_slug=beta").json()["items"] == []
+
+    alpha = c.get("/api/graph/jobs?project_slug=alpha").json()["items"]
+    beta = c.get("/api/graph/jobs?project_slug=beta").json()["items"]
 
     assert [j["id"] for j in alpha] == [ja["id"]]
     assert [j["id"] for j in beta] == [jb["id"]]
-    assert [j["project_name"] for j in alpha] == ["Alpha"]
-    assert [j["project_name"] for j in beta] == ["Beta"]
 
 
 def test_delete_started_job_cancels_run_before_session_cleanup(tmp_path):
@@ -211,9 +302,10 @@ def test_delete_started_job_cancels_run_before_session_cleanup(tmp_path):
     c = _client(app)
     wid = _make_workflow(c, [{"name": "A", "instruction": "do a"}])
     job = c.post("/api/jobs", json={"workflow_id": wid}).json()
-    started = c.post(f"/api/jobs/{job['id']}/start").json()
-    run_id = started["steps_state"][0]["run_id"]
-    session_id = job["session_id"]
+    assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
+    # The graph node run lives on its own per-node session.
+    run = _latest_node_run(app)
+    run_id, session_id = run["id"], run["session_id"]
 
     assert c.delete(f"/api/jobs/{job['id']}").status_code == 200
     assert app.state.db.execute("SELECT 1 FROM jobs WHERE id = ?", (job["id"],)).fetchone() is None
@@ -348,18 +440,30 @@ def test_start_job_rollback_keeps_job_queued_when_run_enqueue_fails(tmp_path):
     assert res.json()["detail"] == "job session missing"
     refreshed = c.get(f"/api/jobs/{job['id']}").json()
     assert refreshed["status"] == "queued"
-    assert refreshed["steps_state"][0]["status"] == "queued"
+    assert all(s["status"] == "pending" for s in _node_states(app, job["id"]).values())
     assert app.state.db.execute("SELECT 1 FROM runs WHERE prompt = 'fragile'").fetchone() is None
 
 
 def test_approve_job_rollback_keeps_job_in_review_when_run_enqueue_fails(tmp_path):
+    # Drain shim: the mid-gate approve (review -> resume next step) is linear
+    # machinery, so the fixture plants the in-flight linear shape.
     app = _app(tmp_path)
     c = _client(app, raise_server_exceptions=False)
-    wid = _make_workflow(c, [{"name": "A", "instruction": "do a", "review_required": True}, {"name": "B", "instruction": "do b"}])
-    job = c.post("/api/jobs", json={"workflow_id": wid}).json()
-    c.post(f"/api/jobs/{job['id']}/start")
-    app.state.worker._advance_job(_latest_run(app, job["session_id"]), "out a")
-    assert c.get(f"/api/jobs/{job['id']}").json()["status"] == "review"
+    job = c.post("/api/jobs", json={"input": {"brief": "gated"}}).json()
+    _plant_linear_job(
+        app,
+        job,
+        [
+            {"id": "s1", "name": "A", "instruction": "do a", "status": "done",
+             "run_id": None, "output_summary": "out a", "started_at": None,
+             "finished_at": None, "error": None, "review_required": True},
+            {"id": "s2", "name": "B", "instruction": "do b", "status": "queued",
+             "run_id": None, "output_summary": None, "started_at": None,
+             "finished_at": None, "error": None},
+        ],
+        status="review",
+        current_step_idx=0,
+    )
     # Simulate session cleanup racing before Approve resumes the next step.
     app.state.db.execute("UPDATE jobs SET session_id = NULL WHERE id = ?", (job["id"],))
 
@@ -373,14 +477,17 @@ def test_approve_job_rollback_keeps_job_in_review_when_run_enqueue_fails(tmp_pat
 
 
 def test_worker_reaps_running_job_without_active_run(tmp_path):
+    # Drain shim: the reaper's linear branch fails an in-flight linear job
+    # whose step run vanished.
     app = _app(tmp_path)
     c = _client(app)
     job = c.post("/api/jobs", json={"input": {"brief": "orphaned"}}).json()
-    steps = job["steps_state"]
-    steps[0]["status"] = "running"
-    app.state.db.execute(
-        "UPDATE jobs SET status = 'running', steps_state = ? WHERE id = ?",
-        (json.dumps(steps), job["id"]),
+    _plant_linear_job(
+        app,
+        job,
+        [{"id": "s1", "name": "Task", "instruction": "orphaned", "status": "running",
+          "run_id": None, "output_summary": None, "started_at": None,
+          "finished_at": None, "error": None}],
     )
 
     app.state.worker.reap_orphaned_jobs()
@@ -401,7 +508,8 @@ def test_worker_does_not_reap_running_job_with_queued_run(tmp_path):
 
     refreshed = c.get(f"/api/jobs/{job['id']}").json()
     assert refreshed["status"] == "running"
-    assert refreshed["steps_state"][0]["status"] == "running"
+    states = _node_states(app, job["id"])
+    assert any(s["status"] == "running" and s["run_id"] for s in states.values())
 
 
 def test_startup_reaps_orphaned_running_job(tmp_path):
@@ -409,11 +517,13 @@ def test_startup_reaps_orphaned_running_job(tmp_path):
     app = _app(tmp_path)
     c = _client(app)
     job = c.post("/api/jobs", json={"input": {"brief": "restart orphan"}}).json()
-    steps = job["steps_state"]
-    steps[0]["status"] = "running"
-    app.state.db.execute(
-        "UPDATE jobs SET status = 'running', steps_state = ? WHERE id = ?",
-        (json.dumps(steps), job["id"]),
+    # Drain-shim fixture: an in-flight linear job abandoned mid-run.
+    _plant_linear_job(
+        app,
+        job,
+        [{"id": "s1", "name": "Task", "instruction": "restart orphan", "status": "running",
+          "run_id": None, "output_summary": None, "started_at": None,
+          "finished_at": None, "error": None}],
     )
     app.state.db.close()
     app.state.worker_db.close()

@@ -58,7 +58,6 @@ import {
   resolveDesignStudioProject,
   taskLinkedDesignProjectSlug,
 } from './lib/designStudioProject'
-const IterateStage = React.lazy(() => import('./screens/IterateStage').then(m => ({ default: m.IterateStage })))
 const DesignStudio = React.lazy(() => import('./screens/DesignStudio').then(m => ({ default: m.DesignStudio })))
 const ArtifactsScreen = React.lazy(() => import('./screens/ArtifactsScreen').then(m => ({ default: m.ArtifactsScreen })))
 const InboxScreen = React.lazy(() => import('./screens/InboxScreen').then(m => ({ default: m.InboxScreen })))
@@ -516,11 +515,6 @@ export function App() {
       window.location.href,
     )
   }, [])
-  // Bumped by the iterate stage's "Run recipe" button → ChatScreen sends the dry-run.
-  const [runRecipeNonce, setRunRecipeNonce] = React.useState(0)
-  const [runRecipePrompt, setRunRecipePrompt] = React.useState<string | undefined>(undefined)
-  const [runRecipeLabel, setRunRecipeLabel] = React.useState<string | undefined>(undefined)
-  const [runRecipeInstantResult, setRunRecipeInstantResult] = React.useState<string | undefined>(undefined)
   const [pendingFile, setPendingFile] = React.useState<{ slug: string; path: string; target?: FileTarget } | null>(null)
   // The one place a file path becomes a main-window surface. Every browser in
   // the app (the dock tree from #145, a task's file link) calls this instead of
@@ -876,8 +870,8 @@ export function App() {
     const leaves = navClickLeavesFocusedItem({ target: v, currentView: view, graphStage, designStage, designIsVisit })
     if (leaves.workflows) setGraphBackNonce(n => n + 1)
     if (leaves.design) setDesignExitNonce(n => n + 1)
-    // Chat in the nav means the conversation front door — never a workflow's
-    // iteration thread, which belongs to Workflows.
+    // Chat in the nav means the conversation front door — never a legacy workflow
+    // iteration thread (pre-convergence sessions may still carry a workflow_id).
     if (v === 'chat' && activeSession?.workflow_id) {
       setActiveSession(sessions.find(session => !session.workflow_id && !session.job_id && session.mode !== 'design') || null)
     }
@@ -1659,11 +1653,8 @@ export function App() {
       {(() => {
         // Keep Chat mounted (hidden when inactive) so draft text + busy run re-attach after leave/return.
         const mainSession = activeSession?.mode === 'design' ? null : activeSession
-        const chat = <ChatScreen active={chatActive} activeProfile={activeProfile} activeProject={activeProject} activeSession={mainSession} profiles={profiles} projects={projects} runnerReadiness={runnerReadiness} token={token} onActiveProfile={setActiveProfile} onActiveProject={setActiveProjectOnly} onSession={setActiveSession} onRefresh={refreshAll} onNewSession={startNewSession} onGraphDraft={draft => { setPendingGraphDraft(draft); setView('workflows') }} onOpenOutput={openOutput} runRecipeNonce={runRecipeNonce} runRecipePrompt={runRecipePrompt} runRecipeLabel={runRecipeLabel} runRecipeInstantResult={runRecipeInstantResult} />
-        const body = activeSession?.workflow_id
-          ? <div className="iterate-split">{chat}<React.Suspense fallback={<ViewFallback label="Loading workflow stage..." />}><IterateStage token={token} workflowId={activeSession.workflow_id} sessionId={activeSession.id} projectSlug={activeSession.project_slug || activeProject?.slug || null} running={busySessions.includes(activeSession.id)} designStudioEnabled onOpenDesign={id => { openDesignById(id, 'chat', 'Chat') }} onRunRecipe={(prompt, label, instantResult) => { setRunRecipePrompt(prompt); setRunRecipeLabel(label); setRunRecipeInstantResult(instantResult); setRunRecipeNonce(n => n + 1) }} onOpenAppViewport={openAppViewportInMainWindow} /></React.Suspense></div>
-          : chat
-        return pane('chat', chatActive, body)
+        const chat = <ChatScreen active={chatActive} activeProfile={activeProfile} activeProject={activeProject} activeSession={mainSession} profiles={profiles} projects={projects} runnerReadiness={runnerReadiness} token={token} onActiveProfile={setActiveProfile} onActiveProject={setActiveProjectOnly} onSession={setActiveSession} onRefresh={refreshAll} onNewSession={startNewSession} onGraphDraft={draft => { setPendingGraphDraft(draft); setView('workflows') }} onOpenOutput={openOutput} />
+        return pane('chat', chatActive, chat)
       })()}
       {view === 'inbox' && <React.Suspense fallback={<ViewFallback label="Loading inbox..." />}><InboxScreen token={token} onOpenTarget={openAttentionTarget} /></React.Suspense>}
       {keep('artifacts') && pane('artifacts', artifactsActive, <React.Suspense fallback={<ViewFallback label="Loading artifacts..." />}><ArtifactsScreen token={token} projects={projects} activeProject={delegateActive ? null : activeProject} globalScope={delegateActive} archiveRecord={archiveRecord} pendingFile={pendingFile} pendingArtifact={pendingArtifact} pendingApp={pendingApp} onPendingConsumed={() => setPendingFile(null)} onPendingArtifactConsumed={() => setPendingArtifact(null)} onPendingAppConsumed={() => setPendingApp(null)} onOpenRecord={openArchiveRecord} onCloseRecord={closeArchiveRecord} onOpenTask={openJobByEngine} onOpenSession={delegateActive ? undefined : openSessionById} designStudioEnabled={!delegateActive} onOpenDesign={delegateActive ? undefined : id => { openDesignById(id, 'artifacts') }} /></React.Suspense>)}

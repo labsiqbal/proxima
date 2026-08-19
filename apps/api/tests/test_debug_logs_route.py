@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 
 from proxima_api.main import create_app
@@ -230,6 +232,9 @@ def test_debug_logs_reports_orphaned_running_jobs(tmp_path, monkeypatch):
     c.headers.update({"Authorization": f"Bearer {token}"})
     job = c.post("/api/jobs", json={"input": {"brief": "orphaned job"}}).json()
     app.state.db.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job["id"],))
+    healthy = c.post("/api/jobs", json={"input": {"brief": "healthy job"}}).json()
+    started = c.post(f"/api/jobs/{healthy['id']}/start")
+    assert started.status_code == 200, started.text
 
     data = c.get("/api/debug/logs").json()
 
@@ -247,7 +252,13 @@ def test_reap_orphaned_jobs_marks_running_jobs_failed(tmp_path):
     token = c.post("/auth/auto").json()["token"]
     c.headers.update({"Authorization": f"Bearer {token}"})
     job = c.post("/api/jobs", json={"input": {"brief": "orphaned job"}}).json()
-    app.state.db.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job["id"],))
+    # Plant a legacy linear in-flight job (the drain shim's orphan sweep is
+    # linear-only): steps live in steps_state, runs on the job's own session.
+    app.state.db.execute(
+        "UPDATE jobs SET status = 'running', engine = 'linear', "
+        "current_step_idx = 0, steps_state = ? WHERE id = ?",
+        (json.dumps([{"title": "orphaned job", "status": "running"}]), job["id"]),
+    )
 
     r = c.post("/api/debug/reap-orphaned-jobs")
 
@@ -257,3 +268,36 @@ def test_reap_orphaned_jobs_marks_running_jobs_failed(tmp_path):
     assert updated["status"] == "failed"
     assert updated["steps_state"][0]["status"] == "failed"
     assert updated["steps_state"][0]["error"] == "Job stalled (no active run)"
+
+
+def test_reap_orphaned_jobs_marks_running_graph_jobs_failed(tmp_path):
+    app = create_app({
+        "database_path": str(tmp_path / "proxima.db"),
+        "workspace_root": str(tmp_path / "workspace"),
+        "projectctl_path": "/usr/bin/true",
+        "start_worker": False,
+    })
+    c = TestClient(app)
+    token = c.post("/auth/auto").json()["token"]
+    c.headers.update({"Authorization": f"Bearer {token}"})
+    orphaned = c.post("/api/jobs", json={"input": {"brief": "orphaned graph job"}}).json()
+    app.state.db.execute(
+        "UPDATE jobs SET status = 'running' WHERE id = ?", (orphaned["id"],)
+    )
+    healthy = c.post("/api/jobs", json={"input": {"brief": "healthy graph job"}}).json()
+    started = c.post(f"/api/jobs/{healthy['id']}/start")
+    assert started.status_code == 200, started.text
+
+    r = c.post("/api/debug/reap-orphaned-jobs")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "count": 1}
+    updated = c.get(f"/api/jobs/{orphaned['id']}").json()
+    assert updated["status"] == "failed"
+    nodes = app.state.db.execute(
+        "SELECT status, error FROM node_states WHERE job_id = ?",
+        (orphaned["id"],),
+    ).fetchall()
+    assert nodes and all(node["status"] == "failed" for node in nodes)
+    assert all(node["error"] == "Job stalled (no active run)" for node in nodes)
+    assert c.get(f"/api/jobs/{healthy['id']}").json()["status"] == "running"

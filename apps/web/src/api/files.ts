@@ -320,12 +320,12 @@ export type DetectedApp = { dir: string; command: string; kind: string }
 export const detectApps = (token: string, slug: string) =>
   api<{ apps: DetectedApp[] }>(`/api/projects/${slug}/apps`, token)
 
-// Typed artifacts a project produced (design/app/page/doc/file) — powers the iterate Result.
+// Typed artifacts a project produced (design/app/page/doc/file).
 export type Artifact = { type: 'design' | 'video' | 'video-file' | 'app' | 'page' | 'doc' | 'file' | 'image'; title: string; path: string; id?: string; dir?: string; command?: string; project_slug?: string | null; target?: FileTarget }
 export const listArtifacts = (token: string, slug: string, sinceMinutes = 1440) =>
   api<{ artifacts: Artifact[] }>(`/api/projects/${slug}/artifacts?since_minutes=${sinceMinutes}`, token)
 
-// Artifacts produced BY a session's own runs (the iterate Result — scoped, relevant).
+// Artifacts produced BY a session's own runs (scoped to that session).
 export const listSessionArtifacts = (token: string, sessionId: number) =>
   api<{ artifacts: Artifact[] }>(`/api/sessions/${sessionId}/artifacts`, token)
 

@@ -206,7 +206,6 @@ class ScheduleUpdateRequest(BaseModel):
 
 class PromoteWorkflowRequest(BaseModel):
     profile_id: int | None = None
-    engine: str = Field(default="auto", pattern="^(auto|linear|graph)$")
 
 
 class ContainerArea(BaseModel):
@@ -439,7 +438,6 @@ class MessageCreateRequest(BaseModel):
 class RunCreateRequest(BaseModel):
     message: str = Field(min_length=1)
     display_message: str | None = Field(default=None, min_length=1)
-    instant_result: str | None = Field(default=None, min_length=1)
     profile_id: int | None = None
     participant_profile_ids: list[int] | None = None
     model: str | None = None

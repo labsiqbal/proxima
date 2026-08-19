@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from proxima_api import workflows as wf
@@ -7,19 +8,17 @@ from proxima_api.main import create_app
 from project_test_utils import with_browse_root
 
 
-def test_parse_blueprint_tolerates_fences_and_normalizes():
+def test_parse_blueprint_rejects_a_linear_steps_draft():
+    # The linear slicer is retired: a steps-only reply is not a draft, it is an
+    # error the caller surfaces as an {"error": ...} event.
     raw = (
         "Here you go:\n```json\n"
         '{"name":"SEO","description":"d","category":"seo",'
         '"steps":[{"name":"Keyword","instruction":"find kw"},{"name":"Draft","instruction":"write"}]}'
         "\n```\n"
     )
-    draft = wf.parse_blueprint(raw)
-    assert draft["name"] == "SEO"
-    assert draft["category"] == "seo"
-    assert [s["name"] for s in draft["steps"]] == ["Keyword", "Draft"]
-    assert draft["steps"][0]["id"]
-    assert not draft["steps"][0]["review_required"]
+    with pytest.raises(ValueError):
+        wf.parse_blueprint(raw)
 
 
 def test_parse_blueprint_normalizes_graph_draft():
@@ -85,7 +84,10 @@ def test_promote_enqueues_graph_architect_run_by_default(tmp_path):
     assert "review_required" in run["prompt"]
 
 
-def test_promote_can_force_linear(tmp_path):
+def test_promote_engine_option_is_retired(tmp_path):
+    # The linear engine option is gone: `engine` no longer exists in the
+    # request schema, so a legacy client still passing it is simply planned as
+    # a graph draft like every other promote.
     c, app = _client(tmp_path)
     job = c.post("/api/jobs", json={"input": {"brief": "revise this recipe"}}).json()
     sid = job["session_id"]
@@ -99,7 +101,7 @@ def test_promote_can_force_linear(tmp_path):
     run = app.state.db.execute(
         "SELECT kind FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1", (sid,)
     ).fetchone()
-    assert run["kind"] == "workflow_draft"
+    assert run["kind"] == "workflow_graph_draft"
 
 
 def test_graph_promote_prompt_lists_the_projects_code_areas(tmp_path):

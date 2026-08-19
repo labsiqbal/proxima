@@ -138,6 +138,24 @@ def _run(app, run_id: int) -> dict[str, Any]:
     return dict(app.state.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
 
 
+def _chain_session_id(app, job_id: int) -> int:
+    """The session a started job's execution chain actually runs on: a graph
+    job runs each node in its own session (the job's own session carries no
+    runs), while a legacy linear job's chain lives on the job session itself."""
+    row = app.state.db.execute(
+        "SELECT id FROM sessions WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    return int(row["id"])
+
+
+def _agent_node_state(app, job_id: int) -> dict[str, Any]:
+    """The single agent node's state row of a 1-node graph job."""
+    graph = json.loads(_job(app, job_id)["graph"])
+    agent = next(n for n in graph["nodes"] if n.get("type") == "agent")
+    return _node_state(app, job_id, agent["id"])
+
+
 def _job(app, job_id: int) -> dict[str, Any]:
     return dict(app.state.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
 
@@ -197,7 +215,7 @@ def test_stalled_repo_chain_steers_once_automatically(tmp_path: Path):
     c = _client(app)
     job = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
+    session_id = _chain_session_id(app, job["id"])
     sat = app.state.worker.satpam
 
     # Turn 1 ends with an untouched worktree: one strike, below N=2 - no action.
@@ -226,7 +244,7 @@ def test_healthy_progressing_repo_job_is_never_touched(tmp_path: Path):
     c = _client(app)
     job = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
+    session_id = _chain_session_id(app, job["id"])
     wt_path = Path(c.get(f"/api/jobs/{job['id']}").json()["worktree"]["worktree_path"])
     sat = app.state.worker.satpam
 
@@ -264,7 +282,7 @@ def test_looping_ops_chain_detected_by_identical_salvage(tmp_path: Path):
     c = _client(app)
     job = _ops_job(c)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
+    session_id = _chain_session_id(app, job["id"])
     sat = app.state.worker.satpam
 
     # Turn 1 stores the baseline; turns 2 and 3 repeat it -> looping at N=2.
@@ -318,12 +336,35 @@ def test_nonrepo_graph_node_restarts_automatically_after_failed_steer(tmp_path: 
 
 
 def test_nonrepo_linear_job_restarts_from_step_one_with_fresh_context(tmp_path: Path):
+    # Drain shim: _reset_linear_job supervises in-flight LINEAR jobs, which the
+    # factory no longer writes — plant the shape the pre-conversion factory
+    # left behind (1 step running, its run on the job's own session).
     app = _app(tmp_path)
     c = _client(app)
     job = _ops_job(c, brief="summarize the findings")
-    assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
-    app.state.db.execute(
+    db = app.state.db
+    session_id = job["session_id"]
+    profile = db.execute(
+        "SELECT * FROM profiles WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1",
+        (job["created_by"],),
+    ).fetchone()
+    db.execute("DELETE FROM node_states WHERE job_id = ?", (job["id"],))
+    run_id = db.execute(
+        "INSERT INTO runs(session_id, user_id, profile_id, runner_id, status, prompt) "
+        "VALUES (?, ?, ?, ?, 'queued', 'summarize the findings')",
+        (session_id, job["created_by"], profile["id"], profile["runner_id"]),
+    ).lastrowid
+    steps_state = json.dumps([{
+        "id": "s1", "name": "Task", "instruction": "summarize the findings",
+        "status": "running", "run_id": run_id, "output_summary": None,
+        "started_at": None, "finished_at": None, "error": None,
+    }])
+    db.execute(
+        "UPDATE jobs SET engine='linear', graph=NULL, status='running', "
+        "started_at=CURRENT_TIMESTAMP, current_step_idx=0, steps_state=? WHERE id=?",
+        (steps_state, job["id"]),
+    )
+    db.execute(
         "INSERT INTO agent_sessions(session_id, hermes_home, acp_session_id) VALUES (?, 'home', 'acp-1')",
         (session_id,),
     )
@@ -356,7 +397,7 @@ def test_repo_restart_requires_owner_approval_and_never_fires_alone(tmp_path: Pa
     job = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
     job_id = job["id"]
-    session_id = _job(app, job_id)["session_id"]
+    session_id = _chain_session_id(app, job_id)
     wt_before = c.get(f"/api/jobs/{job_id}").json()["worktree"]
     sat = app.state.worker.satpam
 
@@ -402,9 +443,9 @@ def test_repo_restart_requires_owner_approval_and_never_fires_alone(tmp_path: Pa
     assert wt_after["base_commit"] == _git(repo, "rev-parse", "HEAD")
     assert not Path(wt_after["worktree_path"], "half-done.txt").exists()
     assert body["status"] == "running"
-    steps = body["steps_state"]
-    assert steps[0]["status"] == "running" and steps[0].get("run_id")
-    fresh_run = _run(app, steps[0]["run_id"])
+    node = _agent_node_state(app, job_id)
+    assert node["status"] == "running" and node["run_id"]
+    fresh_run = _run(app, int(node["run_id"]))
     assert fresh_run["status"] == "queued" and fresh_run["continuation_count"] == 0
 
 
@@ -415,7 +456,7 @@ def test_pending_repo_restart_can_be_dismissed(tmp_path: Path):
     job = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
     job_id = job["id"]
-    session_id = _job(app, job_id)["session_id"]
+    session_id = _chain_session_id(app, job_id)
     sat = app.state.worker.satpam
     for _ in range(4):
         _advance_chain(app, session_id, salvage="stuck")
@@ -477,7 +518,7 @@ def test_continuation_cap_records_confused_escalation(tmp_path: Path):
     job = _ops_job(c)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
     job_id = job["id"]
-    session_id = _job(app, job_id)["session_id"]
+    session_id = _chain_session_id(app, job_id)
     run = dict(app.state.db.execute(
         "SELECT * FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1", (session_id,)
     ).fetchone())
@@ -588,7 +629,7 @@ def test_pending_steer_is_consumed_by_next_continuation(tmp_path: Path):
     c = _client(app)
     job = _ops_job(c)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
+    session_id = _chain_session_id(app, job["id"])
     db = app.state.db
     db.execute(
         "INSERT INTO satpam_watch(session_id, job_id, last_turn, steer_pending) VALUES (?, ?, 0, ?)",
@@ -637,7 +678,7 @@ def test_threshold_setting_is_honored(tmp_path: Path):
     assert c.put("/api/settings/satpam", json={"stall_turns": 3, "check_seconds": 60}).status_code == 200
     job = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{job['id']}/start").status_code == 200
-    session_id = _job(app, job["id"])["session_id"]
+    session_id = _chain_session_id(app, job["id"])
     sat = app.state.worker.satpam
 
     # Two stalled turns: below the raised N=3 - no action.
@@ -660,10 +701,10 @@ def test_satpam_is_fail_quiet_and_keeps_supervising_other_chains(tmp_path: Path,
     c = _client(app)
     broken = _repo_job(c, "myrepo", repo)
     assert c.post(f"/api/jobs/{broken['id']}/start").status_code == 200
-    broken_session = _job(app, broken["id"])["session_id"]
+    broken_session = _chain_session_id(app, broken["id"])
     healthy = _ops_job(c)
     assert c.post(f"/api/jobs/{healthy['id']}/start").status_code == 200
-    healthy_session = _job(app, healthy["id"])["session_id"]
+    healthy_session = _chain_session_id(app, healthy["id"])
 
     _advance_chain(app, broken_session, salvage="loop loop")
     for _ in range(3):

@@ -465,8 +465,9 @@ CREATE TABLE IF NOT EXISTS workflows (
   -- while not archived and for legacy rows archived before this column existed.
   pre_archive_status TEXT,
   steps TEXT NOT NULL DEFAULT '[]',
-  -- Optional graph definition {nodes,edges} for the new orchestration engine
-  -- (ADR-0001). NULL = linear recipe (steps only), the classic engine.
+  -- Graph definition {nodes,edges} for the orchestration engine (ADR-0001).
+  -- Every new template is a graph; migration 66 converted legacy linear
+  -- recipes (graph NULL, steps only), so graph IS NOT NULL is the norm.
   graph TEXT,
   inputs TEXT NOT NULL DEFAULT '[]',
   created_by INTEGER REFERENCES users(id),
@@ -492,10 +493,11 @@ CREATE TABLE IF NOT EXISTS jobs (
   current_step_idx INTEGER NOT NULL DEFAULT 0,
   input TEXT,
   steps_state TEXT NOT NULL DEFAULT '[]',
-  -- Execution engine discriminator (ADR-0001). 'linear' = the classic
-  -- current_step_idx/steps_state cursor; 'graph' = node/edge engine whose
-  -- per-node state lives in node_states (steps_state stays '[]'). The two
-  -- engines coexist; linear jobs are untouched by the graph path.
+  -- Execution engine discriminator (ADR-0001). 'graph' = node/edge engine whose
+  -- per-node state lives in node_states (steps_state stays '[]'); 'linear' = the
+  -- retired current_step_idx/steps_state cursor, surviving only on in-flight
+  -- jobs that drain through the shim. The column default stays 'linear' for
+  -- historical rows; every new job is inserted with engine='graph' explicitly.
   engine TEXT NOT NULL DEFAULT 'linear',
   -- Frozen {nodes,edges} snapshot for graph jobs (NULL for linear).
   graph TEXT,

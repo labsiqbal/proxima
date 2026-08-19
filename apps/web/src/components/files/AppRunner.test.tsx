@@ -330,7 +330,7 @@ describe('AppRunner hands the preview to the main window', () => {
 })
 
 // One container, one close affordance (#161). Inline hosts (the deliverable
-// record, the iterate stage) wrap these controls in no chrome of their own, so
+// record) wrap these controls in no chrome of their own, so
 // the header ✕ is their only way out; the tool dock's tab row already owns
 // closing, so the same ✕ there was a second button on the edge below the first.
 describe('AppRunner close affordance', () => {

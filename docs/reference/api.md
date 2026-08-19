@@ -3,7 +3,7 @@
 > **GENERATED FILE - do not edit by hand.** Regenerate with `python3 scripts/gen_docs.py`.
 
 
-204 endpoints across 18 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
+203 endpoints across 18 route modules. All paths are relative to the API base (e.g. `http://127.0.0.1:8765`). Auth: single-user - first run uses `POST /auth/auto` only until the owner sets a password; later sessions use `POST /auth/login`. Requests carry the HttpOnly `proxima_session` cookie or `Authorization: Bearer <token>`.
 
 
 ## Modules
@@ -24,7 +24,7 @@
 - [`routes/reviews.py`](#routes-reviews-py) - 6 endpoints
 - [`routes/update.py`](#routes-update-py) - 3 endpoints
 - [`routes/wiki.py`](#routes-wiki-py) - 8 endpoints
-- [`routes/work.py`](#routes-work-py) - 23 endpoints
+- [`routes/work.py`](#routes-work-py) - 22 endpoints
 - [`main.py (app-level)`](#main-py-app-level) - 3 endpoints
 
 
@@ -328,7 +328,6 @@
 | DELETE | `/api/workflows/{workflow_id}` | `delete_workflow` |  |
 | GET | `/api/workflows/{workflow_id}` | `get_workflow` |  |
 | PATCH | `/api/workflows/{workflow_id}` | `update_workflow` |  |
-| POST | `/api/workflows/{workflow_id}/iterate` | `iterate_workflow` | Get-or-create the workflow's iterate/test chat — a sandbox session linked to |
 
 
 ## main.py (app-level)
@@ -341,4 +340,4 @@
 
 
 ---
-_Generated 2026-08-19 01:29 UTC._
+_Generated 2026-08-19 03:25 UTC._

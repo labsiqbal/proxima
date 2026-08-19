@@ -230,8 +230,8 @@ def test_committed_start_intent_resumes_once_after_restart(tmp_path: Path):
     assert job["status"] == "running"
     assert (
         restarted.state.db.execute(
-            "SELECT COUNT(*) FROM runs WHERE session_id = "
-            "(SELECT session_id FROM jobs WHERE id = ?)",
+            "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+            "WHERE s.job_id = ?",
             (job_id,),
         ).fetchone()[0]
         == 1
@@ -241,8 +241,8 @@ def test_committed_start_intent_resumes_once_after_restart(tmp_path: Path):
     )
     assert (
         restarted.state.db.execute(
-            "SELECT COUNT(*) FROM runs WHERE session_id = "
-            "(SELECT session_id FROM jobs WHERE id = ?)",
+            "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+            "WHERE s.job_id = ?",
             (job_id,),
         ).fetchone()[0]
         == 1
@@ -435,8 +435,8 @@ def test_restart_reconciles_a_committed_run_with_a_starting_audit(tmp_path: Path
     assert audit["start_state"] == "started"
     assert audit["started_at"] is not None
     assert restarted.state.db.execute(
-        "SELECT COUNT(*) FROM runs WHERE session_id = "
-        "(SELECT session_id FROM jobs WHERE id = ?)",
+        "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ?",
         (result.job["id"],),
     ).fetchone()[0] == 1
 
@@ -604,8 +604,8 @@ def test_downstream_task_is_visibly_blocked_then_starts_exactly_once(
     )
     assert (
         app.state.db.execute(
-            "SELECT COUNT(*) FROM runs WHERE session_id = "
-            "(SELECT session_id FROM jobs WHERE id = ?)",
+            "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+            "WHERE s.job_id = ?",
             (downstream_id,),
         ).fetchone()[0]
         == 1
@@ -742,8 +742,8 @@ def test_deferred_batch_start_intent_survives_restart(tmp_path: Path):
         "SELECT status FROM jobs WHERE id = ?", (job_id,)
     ).fetchone()["status"] == "running"
     assert restarted.state.db.execute(
-        "SELECT COUNT(*) FROM runs WHERE session_id = "
-        "(SELECT session_id FROM jobs WHERE id = ?)",
+        "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ?",
         (job_id,),
     ).fetchone()[0] == 1
 
@@ -998,3 +998,107 @@ def test_container_delete_refuses_external_task_dependents_before_disk_change(
         "SELECT COUNT(*) FROM audit_log "
         "WHERE action = 'project.delete' AND target_id = 'upstream-container'"
     ).fetchone()[0] == 1
+
+
+def test_adhoc_brief_synthesizes_a_single_node_graph_job(tmp_path: Path):
+    """No recipe: the brief becomes a one-agent-node graph (trigger -> node),
+    never a linear job."""
+    app = _app(tmp_path)
+    client = _client(app)
+    container, area = _container(client, app, "synth-adhoc")
+    user, profile = _user_profile(app)
+
+    result = app.state.task_delegation.create_and_start(
+        user,
+        _request(
+            container_id=container["id"],
+            area_id=area["id"],
+            profile_id=profile["id"],
+            key="synth-adhoc",
+        ),
+        start=False,
+        connection=app.state.db,
+    )
+
+    job = app.state.db.execute(
+        "SELECT engine, graph, steps_state FROM jobs WHERE id = ?",
+        (result.job["id"],),
+    ).fetchone()
+    assert job["engine"] == "graph"
+    assert job["steps_state"] == "[]"
+    graph = json.loads(job["graph"])
+    assert [node["type"] for node in graph["nodes"]] == ["trigger", "agent"]
+    agent = graph["nodes"][1]
+    assert agent["name"] == "Task"
+    assert agent["instruction"] == "Do task"
+    assert agent["output_kind"] == "text"
+    assert graph["edges"] == [{"from": "trigger", "to": agent["id"]}]
+    states = app.state.db.execute(
+        "SELECT node_id, status FROM node_states WHERE job_id = ? ORDER BY id",
+        (result.job["id"],),
+    ).fetchall()
+    assert [(row["node_id"], row["status"]) for row in states] == [
+        ("trigger", "pending"),
+        (agent["id"], "pending"),
+    ]
+
+
+def test_legacy_linear_recipe_synthesizes_a_chain_graph_job(tmp_path: Path):
+    """A recipe row that predates migration 66 (graph IS NULL) freezes into the
+    equivalent chain graph instead of a linear job."""
+    app = _app(tmp_path)
+    client = _client(app)
+    container, area = _container(client, app, "synth-recipe")
+    user, profile = _user_profile(app)
+    recipe_id = app.state.db.execute(
+        "INSERT INTO workflows(name, project_id, steps, created_by) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            "Legacy linear recipe",
+            container["id"],
+            json.dumps(
+                [
+                    {"id": "a", "name": "A", "instruction": "do a"},
+                    {
+                        "id": "b",
+                        "name": "B",
+                        "instruction": "do b",
+                        "review_required": True,
+                    },
+                ]
+            ),
+            user["id"],
+        ),
+    ).lastrowid
+
+    result = app.state.task_delegation.create_and_start(
+        user,
+        TaskDelegationRequest(
+            title="Recipe task",
+            brief="Do the recipe",
+            container_id=container["id"],
+            area_id=area["id"],
+            profile_id=profile["id"],
+            execution_policy="guarded",
+            idempotency_key="synth-recipe",
+            recipe_id=int(recipe_id),
+            routing_mode="explicit",
+            routing_reason="Integration test target",
+        ),
+        start=False,
+        connection=app.state.db,
+    )
+
+    job = app.state.db.execute(
+        "SELECT engine, graph, steps_state FROM jobs WHERE id = ?",
+        (result.job["id"],),
+    ).fetchone()
+    assert job["engine"] == "graph"
+    assert job["steps_state"] == "[]"
+    graph = json.loads(job["graph"])
+    assert [node["id"] for node in graph["nodes"]] == ["trigger", "a", "b"]
+    assert graph["edges"] == [
+        {"from": "trigger", "to": "a"},
+        {"from": "a", "to": "b"},
+    ]
+    assert graph["nodes"][2]["review_required"] is True

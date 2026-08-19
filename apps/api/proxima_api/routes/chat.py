@@ -676,16 +676,6 @@ def register(app, deps):
         effective_prompt_mode = (
             "chat" if agent_turn is not None else payload.prompt_mode
         )
-        if payload.instant_result is not None and not session.get("workflow_id"):
-            raise HTTPException(
-                status_code=400,
-                detail="instant result is only available in workflow iteration sessions",
-            )
-        if payload.instant_result is not None and payload.prompt_mode != "chat":
-            raise HTTPException(
-                status_code=400,
-                detail="prompt modes are only available for normal chat runs",
-            )
         # No mode prefix in the stored user message: collaboration cards already
         # show their mode, while normal chat can carry a separate display label.
         display_message = payload.display_message or payload.message
@@ -702,74 +692,13 @@ def register(app, deps):
         # builds a studio draft instead of generating). This is the endpoint the chat
         # UI actually posts to, so the interception must live here, not just in
         # /api/chat/send.
-        if payload.instant_result is None:
-            media = _maybe_complete_chat_media(session_id, payload, user)
-            if media is not None:
-                return media
+        media = _maybe_complete_chat_media(session_id, payload, user)
+        if media is not None:
+            return media
         prompt = agent_turn["message"] if agent_turn is not None else payload.message
         run_kind = (
             agent_turn["runKind"] if agent_turn is not None else effective_prompt_mode
         )
-        if payload.instant_result is not None:
-            cur = db().execute(
-                """
-                INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home, kind, started_at, heartbeat_at, finished_at)
-                VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                """,
-                (
-                    session_id,
-                    session["project_id"],
-                    user["id"],
-                    profile["id"],
-                    profile["runner_id"],
-                    prompt,
-                    payload.model or profile["default_model"],
-                    profile["hermes_home"],
-                    run_kind,
-                ),
-            )
-            run_id = _as_int(cur.lastrowid)
-            msg = db().execute(
-                "INSERT INTO messages(session_id, role, content, author, run_id) VALUES (?, 'assistant', ?, ?, ?)",
-                (session_id, payload.instant_result.strip(), profile["name"], run_id),
-            )
-            app.state.worker.add_event(
-                run_id,
-                session_id,
-                session["project_id"],
-                "run.queued",
-                {
-                    "runner": profile["runner_id"],
-                    "label": display_message,
-                    "prompt_mode": effective_prompt_mode,
-                },
-            )
-            app.state.worker.add_event(
-                run_id, session_id, session["project_id"], "run.started", {}
-            )
-            app.state.worker.add_event(
-                run_id,
-                session_id,
-                session["project_id"],
-                "message.complete",
-                {
-                    "message_id": msg.lastrowid,
-                    "text": payload.instant_result.strip(),
-                    "output_links": [],
-                },
-            )
-            app.state.worker.add_event(
-                run_id,
-                session_id,
-                session["project_id"],
-                "run.completed",
-                {"stop_reason": "instant"},
-            )
-            db().execute(
-                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (session_id,),
-            )
-            return {"run_id": run_id, "session_id": session_id, "status": "completed"}
         cur = db().execute(
             """
             INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home, kind)
@@ -887,7 +816,8 @@ def register(app, deps):
             .fetchall()
         )
         convo = "\n".join(f"{m['role']}: {m['content']}" for m in reversed(rows))
-        graph_planning = payload.engine in ("graph", "auto")
+        # The graph slicer is the only planner: a promoted conversation always
+        # becomes a graph draft (the linear engine option is retired).
         # Per-job targets (T1/T2): the slicer binds each job to a real container
         # area, so it must be told which ones exist. No project ⇒ no code areas
         # ⇒ every job targets ops.
@@ -896,7 +826,7 @@ def register(app, deps):
         # script jobs, but only for scripts that actually exist — so it is told
         # exactly what the library holds (empty ⇒ agent jobs only).
         scripts_catalog: list[dict[str, str]] = []
-        if graph_planning and session["project_id"]:
+        if session["project_id"]:
             code_areas = [
                 r["rel_path"]
                 for r in db()
@@ -921,13 +851,11 @@ def register(app, deps):
                     layout_map.project_layout(db(), prow).dir("scripts")
                 )
         prompt = (
-            wf.architect_system(
-                graph=graph_planning, code_areas=code_areas, scripts=scripts_catalog
-            )
+            wf.architect_system(code_areas=code_areas, scripts=scripts_catalog)
             + "\n\nCONVERSATION:\n"
             + convo
         )
-        run_kind = "workflow_graph_draft" if graph_planning else "workflow_draft"
+        run_kind = "workflow_graph_draft"
         cur = db().execute(
             """
             INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt, model, hermes_home, kind)

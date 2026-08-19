@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -137,6 +138,65 @@ def _request(*, container_id: int, area_id: int, profile_id: int, key: str,
     )
 
 
+def _legacy_linear_task(app, user, profile, container, area, key: str) -> dict:
+    """Plant an in-flight LINEAR Task the way the pre-conversion factory left one.
+
+    The delegation service now always freezes a graph, so the drain-shim tests
+    build their fixture by hand: keep the service rows (session, job,
+    delegation ledger), drop the graph execution artifacts, and freeze a linear
+    steps_state whose run lives on the job's own session.
+    """
+    task = app.state.task_delegation.create_and_start(
+        user,
+        _request(
+            container_id=container["id"],
+            area_id=area["id"],
+            profile_id=profile["id"],
+            key=key,
+        ),
+        connection=app.state.db,
+    )
+    db = app.state.db
+    job_id = task.job["id"]
+    job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    db.execute("DELETE FROM node_states WHERE job_id = ?", (job_id,))
+    node_sessions = [
+        row["id"]
+        for row in db.execute(
+            "SELECT id FROM sessions WHERE job_id = ? AND id != ?",
+            (job_id, job["session_id"]),
+        ).fetchall()
+    ]
+    for session_id in node_sessions:
+        db.execute("DELETE FROM runs WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+    run_id = db.execute(
+        "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, status, prompt) "
+        "VALUES (?, ?, ?, ?, ?, 'queued', 'legacy linear step')",
+        (job["session_id"], job["project_id"], user["id"], profile["id"], profile["runner_id"]),
+    ).lastrowid
+    steps_state = json.dumps(
+        [
+            {
+                "id": "s1",
+                "name": "Task",
+                "instruction": f"Do {key}",
+                "status": "running",
+                "run_id": run_id,
+                "output_summary": None,
+                "started_at": None,
+                "finished_at": None,
+                "error": None,
+            }
+        ]
+    )
+    db.execute(
+        "UPDATE jobs SET engine = 'linear', graph = NULL, steps_state = ? WHERE id = ?",
+        (steps_state, job_id),
+    )
+    return task
+
+
 def test_cancel_run_marks_plain_task_job_cancelled(tmp_path: Path):
     """K2: cancelling a run of a non-Master Task marks the job 'cancelled'
     (previously left 'running' until the reaper failed it), settles the
@@ -145,16 +205,7 @@ def test_cancel_run_marks_plain_task_job_cancelled(tmp_path: Path):
     client = _client(app)
     container, area = _container(client, app, "cancel-plain")
     user, profile = _user_profile(app)
-    task = app.state.task_delegation.create_and_start(
-        user,
-        _request(
-            container_id=container["id"],
-            area_id=area["id"],
-            profile_id=profile["id"],
-            key="plain-cancel",
-        ),
-        connection=app.state.db,
-    )
+    task = _legacy_linear_task(app, user, profile, container, area, "plain-cancel")
     job_id = task.job["id"]
     job = app.state.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     assert job["origin_master_session_id"] is None
@@ -192,16 +243,7 @@ def test_cancel_run_gives_dependents_an_honest_cancelled_blocker(tmp_path: Path)
     client = _client(app)
     container, area = _container(client, app, "cancel-dep")
     user, profile = _user_profile(app)
-    first = app.state.task_delegation.create_and_start(
-        user,
-        _request(
-            container_id=container["id"],
-            area_id=area["id"],
-            profile_id=profile["id"],
-            key="dep-parent",
-        ),
-        connection=app.state.db,
-    )
+    first = _legacy_linear_task(app, user, profile, container, area, "dep-parent")
     parent_id = first.job["id"]
     dependent = app.state.task_delegation.create_and_start(
         user,
@@ -241,26 +283,8 @@ def test_reaper_skips_cancelled_jobs_but_fails_orphaned_running_ones(tmp_path: P
     client = _client(app)
     container, area = _container(client, app, "reaper")
     user, profile = _user_profile(app)
-    cancelled = app.state.task_delegation.create_and_start(
-        user,
-        _request(
-            container_id=container["id"],
-            area_id=area["id"],
-            profile_id=profile["id"],
-            key="reaper-cancelled",
-        ),
-        connection=app.state.db,
-    )
-    orphaned = app.state.task_delegation.create_and_start(
-        user,
-        _request(
-            container_id=container["id"],
-            area_id=area["id"],
-            profile_id=profile["id"],
-            key="reaper-orphaned",
-        ),
-        connection=app.state.db,
-    )
+    cancelled = _legacy_linear_task(app, user, profile, container, area, "reaper-cancelled")
+    orphaned = _legacy_linear_task(app, user, profile, container, area, "reaper-orphaned")
     # No active runs anywhere; one job cancelled by the owner, one still 'running'.
     app.state.db.execute("UPDATE runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP")
     app.state.db.execute(

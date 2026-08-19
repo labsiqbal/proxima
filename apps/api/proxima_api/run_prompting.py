@@ -612,46 +612,9 @@ class RunPrompting:
                         + "\n\n---\n\n"
                         + prompt_text
                     )
-                elif is_build:
-                    wfb = db.execute(
-                        "SELECT name, steps FROM workflows WHERE id = ?",
-                        (jrow["workflow_id"],),
-                    ).fetchone()
-                    if wfb:
-                        prompt_text = (
-                            wf.build_iteration_preamble(
-                                wfb["name"],
-                                json.loads(wfb["steps"] or "[]"),
-                            )
-                            + "\n"
-                            + wf.build_capability_preamble()
-                            + "\n\n---\n\n"
-                            + prompt_text
-                        )
             except Exception:
                 logging.getLogger("proxima.worker").exception(
                     "preamble build failed (non-fatal)"
-                )
-        # Iterate chats keep the agent in sync with the recipe AFTER the first turn:
-        # the user may have edited steps directly in the stage editor, so re-inject the
-        # current recipe each turn (the full sandbox preamble already covered turn 1).
-        if is_build and not is_fresh_session:
-            try:
-                wfc = db.execute(
-                    "SELECT name, steps FROM workflows WHERE id = ?",
-                    (jrow["workflow_id"],),
-                ).fetchone()
-                if wfc:
-                    prompt_text = (
-                        wf.build_recipe_context(
-                            wfc["name"], json.loads(wfc["steps"] or "[]")
-                        )
-                        + "\n\n---\n\n"
-                        + prompt_text
-                    )
-            except Exception:
-                logging.getLogger("proxima.worker").exception(
-                    "recipe context inject failed (non-fatal)"
                 )
         # A design session is always framed as design (every turn), regardless of
         # what the client sent — keeps the agent editing the scene, never launching

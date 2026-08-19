@@ -149,6 +149,17 @@ def test_idle_sse_flushes_a_connection_comment_without_waiting_for_keepalive(
     assert comment == ": connected\n\n"
 
 
+def _chain_session_id(app, job_id: int) -> int:
+    """The session a started job's execution chain actually runs on: a graph
+    job runs each node in its own session (the job's own session carries no
+    runs), while a legacy linear job's chain lives on the job session itself."""
+    row = app.state.db.execute(
+        "SELECT id FROM sessions WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    return int(row["id"])
+
+
 def _advance_chain(app, session_id: int, *, salvage: str) -> None:
     previous = app.state.db.execute(
         "SELECT * FROM runs WHERE session_id = ? ORDER BY id DESC LIMIT 1",
@@ -165,7 +176,7 @@ def _advance_chain(app, session_id: int, *, salvage: str) -> None:
         "VALUES (?, 'assistant', ?, ?)",
         (session_id, salvage, previous["id"]),
     )
-    app.state.db.execute(
+    continued = app.state.db.execute(
         "INSERT INTO runs(session_id, project_id, user_id, profile_id, runner_id, "
         "status, prompt, model, hermes_home, kind, continued_from_run_id, "
         "continuation_count) VALUES (?, ?, ?, ?, ?, 'queued', "
@@ -182,6 +193,13 @@ def _advance_chain(app, session_id: int, *, salvage: str) -> None:
             previous["id"],
             (previous["continuation_count"] or 0) + 1,
         ),
+    )
+    # Graph chains: re-attach the still-running node to its continuation run,
+    # like the worker's timeout path does, so satpam keeps watching the chain.
+    app.state.db.execute(
+        "UPDATE node_states SET run_id = ?, version = version + 1 "
+        "WHERE run_id = ?",
+        (int(continued.lastrowid), previous["id"]),
     )
 
 
@@ -250,10 +268,7 @@ def test_master_dependency_supervision_projects_satpam_to_thread_and_stream(
     assert blocked["status"] == "queued"
     assert "currently running" in blocked["blocked_reason"]
 
-    worker_session_id = app.state.db.execute(
-        "SELECT session_id FROM jobs WHERE id = ?",
-        (research["id"],),
-    ).fetchone()["session_id"]
+    worker_session_id = _chain_session_id(app, research["id"])
     for _ in range(3):
         _advance_chain(
             app,
@@ -303,11 +318,18 @@ def test_task_lifecycle_review_checkpoint_and_sse_replay_are_exactly_once(
         ],
     )
     job_id = jobs[0]["id"]
+    graph = json.loads(
+        app.state.db.execute(
+            "SELECT graph FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()["graph"]
+    )
+    for node in graph["nodes"]:
+        if node.get("type") == "agent":
+            node["review_required"] = True
     app.state.db.execute(
         "UPDATE jobs SET input = json_set(input, '$.execution_policy', 'guarded'), "
-        "steps_state = json_set(steps_state, '$[0].review_required', json('true')) "
-        "WHERE id = ?",
-        (job_id,),
+        "graph = ? WHERE id = ?",
+        (json.dumps(graph), job_id),
     )
     app_settings.set_master_settings(app.state.worker_db, unattended=True)
     assert app.state.master_supervisor.tick()["started"] == [job_id]
@@ -1410,7 +1432,7 @@ def test_terminal_prerequisite_projects_stable_downstream_blocker(
     assert app.state.master_supervisor.tick()["started"] == [upstream["id"]]
     app.state.db.execute(
         "UPDATE runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP "
-        "WHERE session_id = (SELECT session_id FROM jobs WHERE id = ?) "
+        "WHERE session_id IN (SELECT id FROM sessions WHERE job_id = ?) "
         "AND status IN ('queued', 'running')",
         (upstream["id"],),
     )
@@ -1806,8 +1828,8 @@ def test_duplicate_and_concurrent_supervisor_ticks_claim_each_task_once(
     app.state.master_supervisor.tick()
 
     assert app.state.db.execute(
-        "SELECT COUNT(*) FROM runs WHERE session_id IN "
-        "(SELECT session_id FROM jobs WHERE id IN (?, ?))",
+        "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id IN (?, ?)",
         (jobs[0]["id"], jobs[1]["id"]),
     ).fetchone()[0] == 2
     assert app.state.db.execute(
@@ -2157,8 +2179,8 @@ def test_supervisor_skips_forged_routing_and_starts_later_valid_task(
         "SELECT COUNT(*) FROM runs WHERE session_id = ?", (forged_session_id,)
     ).fetchone()[0] == 0
     app.state.db.execute(
-        "UPDATE runs SET status = 'cancelled' WHERE session_id = ("
-        "SELECT session_id FROM jobs WHERE id = ?)",
+        "UPDATE runs SET status = 'cancelled' WHERE session_id IN ("
+        "SELECT id FROM sessions WHERE job_id = ?)",
         (valid_jobs[0]["id"],),
     )
     app.state.db.execute(
@@ -2561,8 +2583,8 @@ def test_retried_attention_tool_projects_one_action_required_message(
     )
     job_id = jobs[0]["id"]
     app.state.db.execute(
-        "UPDATE jobs SET status = 'review', current_step_idx = 0, "
-        "steps_state = ? WHERE id = ?",
+        "UPDATE jobs SET status = 'review', engine = 'linear', "
+        "current_step_idx = 0, steps_state = ? WHERE id = ?",
         (
             json.dumps(
                 [
@@ -2677,8 +2699,8 @@ def test_master_decision_defer_resolve_and_stale_response_are_exactly_once(
     )
     job_id = jobs[0]["id"]
     app.state.db.execute(
-        "UPDATE jobs SET status = 'review', current_step_idx = 0, "
-        "steps_state = ? WHERE id = ?",
+        "UPDATE jobs SET status = 'review', engine = 'linear', "
+        "current_step_idx = 0, steps_state = ? WHERE id = ?",
         (
             json.dumps(
                 [
@@ -2949,6 +2971,12 @@ def _create_review_decision(
             "steps_state = '[]', current_step_idx = 0 WHERE id = ?",
             (json.dumps(graph), job_id),
         )
+        # The delegation created node_states for the synthesized graph; this
+        # fixture replaces that graph outright, so its node rows go with it
+        # (a reviewed graph job whose nodes all finished carries none open).
+        app.state.db.execute(
+            "DELETE FROM node_states WHERE job_id = ?", (job_id,)
+        )
     else:
         steps = steps_state or [
             {
@@ -2958,8 +2986,8 @@ def _create_review_decision(
             }
         ]
         app.state.db.execute(
-            "UPDATE jobs SET status = 'review', current_step_idx = 0, "
-            "steps_state = ? WHERE id = ?",
+            "UPDATE jobs SET status = 'review', engine = 'linear', "
+            "current_step_idx = 0, steps_state = ? WHERE id = ?",
             (json.dumps(steps), job_id),
         )
     origin = app.state.db.execute(
@@ -3414,14 +3442,11 @@ def test_satpam_restart_and_escalation_each_project_once(tmp_path: Path):
     job_id = jobs[0]["id"]
     app_settings.set_master_settings(app.state.worker_db, unattended=True)
     app.state.master_supervisor.tick()
-    worker_session_id = app.state.db.execute(
-        "SELECT session_id FROM jobs WHERE id = ?", (job_id,)
-    ).fetchone()["session_id"]
 
     for _ in range(20):
         _advance_chain(
             app,
-            worker_session_id,
+            _chain_session_id(app, job_id),
             salvage="I will repeat the same analysis.",
         )
         app.state.worker.satpam.tick()
@@ -3623,8 +3648,8 @@ def test_approve_and_create_decision_race_cannot_orphan_pending(
     )
     job_id = jobs[0]["id"]
     app.state.db.execute(
-        "UPDATE jobs SET status = 'review', current_step_idx = 0, "
-        "steps_state = ? WHERE id = ?",
+        "UPDATE jobs SET status = 'review', engine = 'linear', "
+        "current_step_idx = 0, steps_state = ? WHERE id = ?",
         (
             json.dumps(
                 [
@@ -3878,8 +3903,9 @@ def _repo_review_job(tmp_path: Path, *, key: str):
     (wt_path / "feature.py").write_text("x = 1\n", encoding="utf-8")
     desk = client.get("/api/master/desk").json()
     app.state.db.execute(
-        "UPDATE jobs SET status = 'review', current_step_idx = 0, "
-        "origin_master_session_id = ?, steps_state = ? WHERE id = ?",
+        "UPDATE jobs SET status = 'review', engine = 'linear', "
+        "current_step_idx = 0, origin_master_session_id = ?, "
+        "steps_state = ? WHERE id = ?",
         (
             desk["session"]["id"],
             json.dumps(
@@ -4270,8 +4296,8 @@ def test_final_approval_restart_unblocks_dependent_start_once(tmp_path: Path):
     assert dependent_row["status"] == "running"
     assert dependent_row["blocked_reason"] in (None, "")
     assert app.state.db.execute(
-        "SELECT COUNT(*) FROM runs WHERE session_id = "
-        "(SELECT session_id FROM jobs WHERE id = ?)",
+        "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ?",
         (dependent_id,),
     ).fetchone()[0] == 1
     assert (repo / "feature.py").read_text(encoding="utf-8") == "x = 1\n"
@@ -4284,8 +4310,8 @@ def test_final_approval_restart_unblocks_dependent_start_once(tmp_path: Path):
     assert again_events == []
     assert again_started == []
     assert app.state.db.execute(
-        "SELECT COUNT(*) FROM runs WHERE session_id = "
-        "(SELECT session_id FROM jobs WHERE id = ?)",
+        "SELECT COUNT(*) FROM runs r JOIN sessions s ON s.id = r.session_id "
+        "WHERE s.job_id = ?",
         (dependent_id,),
     ).fetchone()[0] == 1
 

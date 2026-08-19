@@ -21,8 +21,10 @@ from .. import repo_remote
 from .. import schedule_policy
 from .. import satpam
 from .. import scheduler
+from .. import state
 from .. import workflows as wf
 from .. import worktrees
+from ..graph import normalize_graph
 from ..task_delegation import (
     TaskDelegationError,
     TaskDelegationRequest,
@@ -56,7 +58,6 @@ def register(app, deps):
     db = deps["db"]
     current_user = deps["current_user"]
     profile_for_user = deps["profile_for_user"]
-    session_payload = deps["session_payload"]
     resolve_project_id = deps["resolve_project_id"]
 
     def _process_task_projection(task_event: dict[str, int]) -> None:
@@ -69,11 +70,13 @@ def register(app, deps):
         d = dict(row)
         d["steps"] = _decode_json(d.get("steps") or "[]")
         d["inputs"] = _decode_json(d.get("inputs") or "[]")
+        if d.get("graph"):
+            d["graph"] = _decode_json(d["graph"])
         return d
 
     def _workflow_or_404(workflow_id: int, user: dict[str, Any]) -> sqlite3.Row:
-        """A LINEAR workflow, for the linear editor/iterate/job routes. Rejecting
-        graph-backed rows here is what stops a graph template being edited or run as
+        """A LINEAR workflow, for the legacy linear editor routes. Rejecting
+        graph-backed rows here is what stops a graph template being edited as
         if it were an ordered recipe."""
         row = db().execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
         if not row or row["graph"] is not None:
@@ -90,13 +93,23 @@ def register(app, deps):
 
     @app.post("/api/workflows")
     def create_workflow(payload: WorkflowCreateRequest, user: dict[str, Any] = Depends(current_user)):
+        # Graph convergence (ADR-0001): the linear engine is retired as a
+        # factory, so an incoming step list is converted to its graph
+        # equivalent and stored as a graph template — a linear template is
+        # never written again. `graph IS NOT NULL` is the discriminator every
+        # reader (list, scheduler, delegation) keys on.
         steps = wf.normalize_steps(payload.steps)
+        if not steps:
+            # A trigger-only graph is unrunnable (nothing to dispatch); refuse
+            # it here rather than letting a scheduler spawn a plan that stalls.
+            raise HTTPException(status_code=422, detail="a workflow needs at least one step")
+        graph = wf.linear_steps_to_graph(steps, payload.inputs or [])
         project_id = resolve_project_id(payload.project_id, payload.project_slug, user)
         cur = db().execute(
-            "INSERT INTO workflows(project_id, name, description, category, steps, inputs, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (project_id, payload.name, payload.description, payload.category, json.dumps(steps), json.dumps(payload.inputs or []), user["id"]),
+            "INSERT INTO workflows(project_id, name, description, category, steps, inputs, graph, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (project_id, payload.name, payload.description, payload.category, "[]", json.dumps(payload.inputs or []), json.dumps(graph, ensure_ascii=False), user["id"]),
         )
-        return _workflow_payload(_workflow_or_404(_as_int(cur.lastrowid), user))
+        return _workflow_payload(_any_workflow_or_404(_as_int(cur.lastrowid), user))
 
     @app.get("/api/workflows")
     def list_workflows(project_id: int | None = None, project_slug: str | None = None, user: dict[str, Any] = Depends(current_user)):
@@ -193,32 +206,6 @@ def register(app, deps):
         db().execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
         return {"ok": True, "id": workflow_id}
 
-    @app.post("/api/workflows/{workflow_id}/iterate")
-    def iterate_workflow(workflow_id: int, user: dict[str, Any] = Depends(current_user)):
-        """Get-or-create the workflow's iterate/test chat — a sandbox session linked to
-        the workflow where you dry-test + refine the recipe, then 'Save to workflow'."""
-        wfrow = _workflow_or_404(workflow_id, user)
-        existing = db().execute(
-            "SELECT s.*, p.slug AS project_slug, p.name AS project_name, pr.slug AS profile_slug, pr.name AS profile_name "
-            "FROM sessions s LEFT JOIN projects p ON p.id=s.project_id LEFT JOIN profiles pr ON pr.id=s.profile_id "
-            "WHERE s.workflow_id = ? AND s.owner_user_id = ? ORDER BY s.id DESC LIMIT 1",
-            (workflow_id, user["id"]),
-        ).fetchone()
-        if existing:
-            return session_payload(dict(existing))
-        profile = profile_for_user(None, user)
-        project_id = wfrow["project_id"]
-        cur = db().execute(
-            "INSERT INTO sessions(title, project_id, owner_user_id, profile_id, runner_id, visibility, workflow_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"⚙ {wfrow['name']}", project_id, user["id"], profile["id"], profile["runner_id"], "project" if project_id else "private", workflow_id),
-        )
-        row = db().execute(
-            "SELECT s.*, p.slug AS project_slug, p.name AS project_name, pr.slug AS profile_slug, pr.name AS profile_name "
-            "FROM sessions s LEFT JOIN projects p ON p.id=s.project_id LEFT JOIN profiles pr ON pr.id=s.profile_id WHERE s.id=?",
-            (cur.lastrowid,),
-        ).fetchone()
-        return session_payload(dict(row))
-
     # --- Jobs (executions: a workflow run, or an ad-hoc 1-step task) ---
 
     def _job_payload(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -291,8 +278,10 @@ def register(app, deps):
         profile = profile_for_user(payload.profile_id, user)
         req_project_id = resolve_project_id(payload.project_id, payload.project_slug, user)
         if payload.workflow_id:
-            wfrow = _workflow_or_404(payload.workflow_id, user)
-            steps = _decode_json(wfrow["steps"] or "[]")
+            # Either engine: every template created since the graph conversion
+            # carries a graph; a legacy linear row predating migration 66 is
+            # converted on the fly (same treatment as the delegation service).
+            wfrow = _any_workflow_or_404(payload.workflow_id, user)
             title = payload.title or wfrow["name"]
             project_id = req_project_id if req_project_id is not None else wfrow["project_id"]
             brief = (
@@ -300,9 +289,20 @@ def register(app, deps):
                 or wfrow["description"]
                 or wfrow["name"]
             )
+            if wfrow["graph"] is not None:
+                legacy_graph = normalize_graph(wfrow["graph"])
+            else:
+                legacy_graph = wf.linear_steps_to_graph(
+                    _decode_json(wfrow["steps"] or "[]"),
+                    _decode_json(wfrow["inputs"] or "[]"),
+                )
         else:
             brief = (payload.input or {}).get("brief") or "Task"
-            steps = wf.normalize_steps([{"name": "Task", "instruction": brief}])
+            # An ad-hoc brief is a one-step recipe: it freezes as the equivalent
+            # single-agent-node graph, never as a linear job.
+            legacy_graph = wf.linear_steps_to_graph(
+                [{"name": "Task", "instruction": brief}]
+            )
             title = payload.title or brief[:80]
             project_id = req_project_id
         if project_id is None:
@@ -320,7 +320,7 @@ def register(app, deps):
                 profile=profile,
                 input_data=payload.input or {},
                 recipe_id=payload.workflow_id,
-                steps=[wf.step_state_from(s, payload.input or {}) for s in steps],
+                graph=legacy_graph,
                 connection=db(),
             )
             return _job_payload(_job_or_404(_as_int(legacy["id"]), user))
@@ -379,9 +379,13 @@ def register(app, deps):
     @app.post("/api/jobs/{job_id}/start")
     def start_job(job_id: int, user: dict[str, Any] = Depends(current_user)):
         job = _job_or_404(job_id, user)
-        steps = _decode_json(job["steps_state"] or "[]")
-        if not steps:
-            raise HTTPException(status_code=400, detail="job has no steps")
+        if job["engine"] != "graph":
+            # Linear drain shim: a linear job with no steps can never advance.
+            # Graph jobs keep steps_state='[]' by design — their work lives in
+            # node_states — so the check must not fire for them.
+            steps = _decode_json(job["steps_state"] or "[]")
+            if not steps:
+                raise HTTPException(status_code=400, detail="job has no steps")
         if not job["session_id"]:
             raise HTTPException(status_code=409, detail="job session missing")
         try:
@@ -422,6 +426,100 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="task media run not found")
         if run["kind"] not in {"media_image", "media_image-studio"}:
             raise HTTPException(status_code=422, detail="run is not an image or design task")
+        if job["engine"] == "graph":
+            # Media tasks are 1-agent-node graph jobs now: the media run takes
+            # the place of the single node's runner attempt, and the result
+            # retro-advances through the graph advancer like any node output.
+            graph = normalize_graph(job["graph"] or "")
+            agent_nodes = [n for n in graph.get("nodes", []) if n.get("type") == "agent"]
+            if len(agent_nodes) != 1:
+                raise HTTPException(status_code=409, detail="media task must have exactly one agent node")
+            node_id = str(agent_nodes[0]["id"])
+            node_state = db().execute(
+                "SELECT * FROM node_states WHERE job_id=? AND node_id=?",
+                (job_id, node_id),
+            ).fetchone()
+            if node_state is None:
+                raise HTTPException(status_code=409, detail="media task node state missing")
+            linked_id = node_state["run_id"]
+            if linked_id is not None and _as_int(linked_id) != payload.run_id:
+                raise HTTPException(status_code=409, detail="task already has a different run")
+            if job["status"] == "queued":
+                job_input = _decode_json(job["input"]) if job["input"] else {}
+                with app.state.db_lock:
+                    claimed = db().execute(
+                        "UPDATE jobs SET status='running', started_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'",
+                        (job_id,),
+                    )
+                    if claimed.rowcount:
+                        # The owner pressing link IS the manual trigger: resolve
+                        # entry-point triggers without a runner (same shape as
+                        # the graph executor's trigger resolution), then bind
+                        # the single agent node to the media run as its attempt.
+                        serialized_input = json.dumps(dict(job_input), ensure_ascii=False)
+                        for trigger in (n for n in graph.get("nodes", []) if n.get("type") == "trigger"):
+                            tstate = db().execute(
+                                "SELECT * FROM node_states WHERE job_id=? AND node_id=?",
+                                (job_id, str(trigger["id"])),
+                            ).fetchone()
+                            if not tstate or tstate["status"] != "pending":
+                                continue
+                            # Walk the ordinary lifecycle (pending -> ready ->
+                            # running -> done) like the executor's trigger
+                            # resolution; the state machine has no shortcuts.
+                            claimed_trigger = state.guarded_node_transition(
+                                db(), _as_int(tstate["id"]), "ready", ("pending",),
+                                _as_int(tstate["version"]),
+                            )
+                            if not claimed_trigger:
+                                continue
+                            started = state.guarded_node_transition(
+                                db(), _as_int(tstate["id"]), "running", ("ready",),
+                                _as_int(tstate["version"]) + 1,
+                                run_id=None,
+                                inputs=json.dumps({"job_input": dict(job_input)}, ensure_ascii=False),
+                                mark_started=True,
+                            )
+                            if started:
+                                state.guarded_node_transition(
+                                    db(), _as_int(tstate["id"]), "done", ("running",),
+                                    _as_int(tstate["version"]) + 2,
+                                    output_kind=str(trigger["output_kind"]),
+                                    output=serialized_input, error=None, mark_finished=True,
+                                )
+                        state.guarded_node_transition(
+                            db(), _as_int(node_state["id"]), "ready", ("pending",),
+                            _as_int(node_state["version"]),
+                        )
+                        state.guarded_node_transition(
+                            db(), _as_int(node_state["id"]), "running", ("ready",),
+                            _as_int(node_state["version"]) + 1,
+                            run_id=payload.run_id, mark_started=True,
+                        )
+                if claimed.rowcount == 0:
+                    job = _job_or_404(job_id, user)
+            elif job["status"] not in {"running", "review", "done"}:
+                raise HTTPException(status_code=409, detail=f"task cannot link a run while {job['status']}")
+            # Re-read after linking: a fast provider may have completed between the
+            # initial authorization lookup and the queued -> running claim.
+            run = db().execute("SELECT * FROM runs WHERE id=?", (payload.run_id,)).fetchone()
+            if not run:
+                raise HTTPException(status_code=404, detail="task media run disappeared")
+            run_dict = dict(run)
+            if run["status"] in {"completed", "failed", "cancelled"}:
+                message = db().execute(
+                    "SELECT content FROM messages WHERE run_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
+                    (payload.run_id,),
+                ).fetchone()
+                answer = message["content"] if message else "Agent produced no output"
+                if run["status"] == "completed":
+                    app.state.worker.graph_advancers.advance_run(run_dict, answer, app.state.worker.add_event)
+                else:
+                    # A failed/cancelled media run fails the node attempt; the
+                    # plan pauses in review exactly as if the runner had failed.
+                    app.state.worker.graph_advancers.fail_run(run_dict, answer, app.state.worker.add_event)
+            return _job_payload(_job_or_404(job_id, user))
+        # Linear drain shim: legacy 1-step linear media tasks still in flight.
         steps = _decode_json(job["steps_state"] or "[]")
         if len(steps) != 1:
             raise HTTPException(status_code=409, detail="media task must have exactly one step")
@@ -469,8 +567,12 @@ def register(app, deps):
         offset: int = 0,
         user: dict[str, Any] = Depends(current_user),
     ):
-        # Coexistence (ADR-0001): classic Activity is linear-only. Nullable
-        # parameters keep this query static while retaining optional filters.
+        # Drain window (ADR-0001): every NEW job is a graph job and surfaces via
+        # /api/graph/jobs. This list intentionally serves linear history only —
+        # in-flight linear jobs draining through the shim plus everything they
+        # leave behind. Graph jobs are excluded BY DESIGN, not as a filter gap.
+        # Nullable parameters keep this query static while retaining optional
+        # filters.
         project_filter_id = resolve_project_id(project_id, project_slug, user) if (project_id is not None or project_slug) else None
         safe_limit = max(0, min(_as_int(limit), 200))
         safe_offset = max(0, _as_int(offset))

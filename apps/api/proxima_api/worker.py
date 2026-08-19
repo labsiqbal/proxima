@@ -580,6 +580,13 @@ class RunWorker:
         if run.get("kind") == GRAPH_NODE_RUN_KIND:
             self.graph_advancers.advance_run(run, answer, self.add_event)
             return
+        if run.get("kind") in {"media_image", "media_image-studio"}:
+            # A media run linked to a graph job's single node carries that
+            # node's result: link-run binds node_states.run_id to the media
+            # run, so a run that finishes after the link advances through the
+            # graph path. No bound node -> advance_run is a harmless no-op.
+            self.graph_advancers.advance_run(run, answer, self.add_event)
+            return
         self.advancers.advance_job(
             run, answer, self.add_event, self._produced_artifacts
         )
@@ -1541,9 +1548,6 @@ class RunWorker:
                 (session_id,),
             ).fetchone()
             is_job = bool(jrow and jrow["job_id"])
-            is_build = bool(
-                jrow and jrow["workflow_id"]
-            )  # a workflow iterate/test chat
             if row and (
                 session_mode == "design"
                 or str(run.get("kind") or "") == "brand_guide"
@@ -1601,7 +1605,7 @@ class RunWorker:
             # Hands-on Chat keeps a bounded pre-turn file journal. Only changed
             # paths are persisted after the assistant message exists; job/Master
             # sessions use job-scoped checkpoints instead.
-            if session_mode == "chat" and project_id and not is_job and not is_build:
+            if session_mode == "chat" and project_id and not is_job:
                 turn_root = Path(cwd)
                 turn_before = turn_restore.capture_snapshot(turn_root)
 
@@ -2063,7 +2067,7 @@ class RunWorker:
                     project_slug,
                     project_layout,
                     is_job,
-                    is_build,
+                    False,  # retired iterate/is_build flag; run_prompting keeps the no-op positional
                     jrow,
                     session_mode,
                     fresh_session,
@@ -2135,7 +2139,7 @@ class RunWorker:
                         project_slug,
                         project_layout,
                         is_job,
-                        is_build,
+                        False,  # retired iterate/is_build flag; run_prompting keeps the no-op positional
                         jrow,
                         session_mode,
                         True,
@@ -2278,12 +2282,11 @@ class RunWorker:
                         "SELECT COUNT(*) AS c FROM messages WHERE session_id = ? AND role = 'assistant'",
                         (session_id,),
                     ).fetchone()["c"]
-                    # Skip iterate/test chats (is_build): their '⚙ <workflow>' title is
-                    # their identity in the Workflows panel — auto-titling would erase it.
+                    # Chats only: a task session's title is the Task's, a design
+                    # session's is its own — auto-titling would erase either.
                     if (
                         not is_task
                         and not is_design
-                        and not is_build
                         and not (trow_title and trow_title["manual_title"])
                         and account == 1
                     ):
