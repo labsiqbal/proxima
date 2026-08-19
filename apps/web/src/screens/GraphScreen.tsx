@@ -22,6 +22,7 @@ import {
   updateGraphPlan,
 } from '../api/graph'
 import { listSchedules } from '../api/schedules'
+import { listTree } from '../api/files'
 import {
   cronHint,
   DEFAULT_GRAPH_SCHEDULE,
@@ -492,6 +493,13 @@ export function GraphScreen({
           if (mounted.current) {
             setSaveState('error')
             setError(String(cause))
+            // A validation refusal names the offending node ("script node
+            // 'script-2' …"): open the inspector on it so the owner sees what
+            // holds the save hostage, not just a global error.
+            const namedNode = /node '([^']+)'/.exec(String(cause))?.[1]
+            if (namedNode && latestDraft.current?.graph.nodes.some(node => node.id === namedNode)) {
+              setSelectedId(namedNode)
+            }
           }
           throw cause
         }
@@ -1015,6 +1023,23 @@ export function GraphScreen({
     return () => { live = false }
   }, [token, mentionSlug, areasBySlug])
   const codeAreas = (mentionSlug ? areasBySlug[mentionSlug] : undefined) ?? []
+  // Script nodes run library scripts only, so the picker lists the project's
+  // scripts/ folder — a node can never point at a script that does not exist
+  // (an empty command fails the whole plan save with a 422).
+  const [scriptOptions, setScriptOptions] = React.useState<string[] | null>(null)
+  const selectedNodeType = plan?.nodes.find(node => node.id === selectedId)?.type
+  React.useEffect(() => {
+    if (!mentionSlug || selectedNodeType !== 'script') { setScriptOptions(null); return }
+    let live = true
+    listTree(token, mentionSlug, 'scripts')
+      .then(res => {
+        if (live && mounted.current) {
+          setScriptOptions(res.entries.filter(entry => entry.type === 'file').map(entry => entry.name).sort())
+        }
+      })
+      .catch(() => { if (live && mounted.current) setScriptOptions([]) })
+    return () => { live = false }
+  }, [token, mentionSlug, selectedNodeType])
   const mentionItems = useProjectMentionItems(token, mentionSlug)
 
   React.useEffect(() => {
@@ -2178,11 +2203,19 @@ export function GraphScreen({
                   </p>
                 </div>}
               </> : definition.type === 'script' ? <>
-                <label>Script<input
+                <label>Script<select
                   value={definition.command ?? ''}
-                  placeholder="A file in this project's scripts/ folder — e.g. fetch-data.sh"
                   onChange={event => updateSelected({ command: event.target.value })}
-                /></label>
+                >
+                  <option value="">Choose a script…</option>
+                  {(scriptOptions ?? []).map(name => <option key={name} value={name}>{name}</option>)}
+                  {definition.command && !(scriptOptions ?? []).includes(definition.command)
+                    ? <option value={definition.command}>{definition.command} (not in scripts/)</option>
+                    : null}
+                </select></label>
+                {scriptOptions !== null && scriptOptions.length === 0 && !definition.command ? <p className="muted graph-field-note">
+                  No saved scripts in this project yet — when a run needs one, the agent creates it into scripts/ and it becomes pickable here.
+                </p> : null}
                 <label>Arguments <span className="muted">(one per line; {'{{input}}'} fills from the plan input)</span><textarea
                   rows={3}
                   value={(definition.args ?? []).join('\n')}
